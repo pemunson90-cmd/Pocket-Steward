@@ -1,6 +1,7 @@
 package com.pocketsteward.app.ui.share
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketsteward.app.PocketStewardApplication
@@ -24,9 +25,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 data class SharedPreview(val root: FileRef.Saf, val project: String, val files: List<FileRecord>, val operations: List<PlannedOperation>, val reviewedSources: Map<String, SourcePrecondition>)
-data class ShareIntakeState(val files: List<FileRecord> = emptyList(), val loading: Boolean = false, val error: String? = null, val preview: SharedPreview? = null, val taskId: Long? = null)
+data class ShareIntakeState(
+    val files: List<FileRecord> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    val preview: SharedPreview? = null,
+    val taskId: Long? = null,
+    val copyNotice: String? = null,
+)
 
 class ShareIntakeViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as PocketStewardApplication).container
@@ -50,6 +59,51 @@ class ShareIntakeViewModel(application: Application) : AndroidViewModel(applicat
                 }.record(uri)
             }
             mutableState.value = ShareIntakeState(files = files)
+        }
+    }
+
+    fun clearCopyNotice() {
+        mutableState.value = mutableState.value.copy(copyNotice = null, error = null)
+    }
+
+    /** Write only the new document explicitly selected by the user. Never create folders or use a broad grant. */
+    fun saveCopy(sourceRef: String, destination: Uri) = work {
+        val file = mutableState.value.files.singleOrNull { it.stableRef == sourceRef }
+        require(file != null) { "Share the file again before saving a copy." }
+        val source = Uri.parse(file.stableRef)
+        require(source.scheme == "content" && destination.scheme == "content" && destination != source) {
+            "Choose a new file in Android's picker. The original was not changed."
+        }
+        val resolver = getApplication<Application>().contentResolver
+        var openedDestination = false
+        try {
+            val input = resolver.openInputStream(source)
+                ?: throw IOException("The shared file could not be opened.")
+            input.use { from ->
+                // Confirm that the temporary read grant can supply actual bytes before opening the new output.
+                val prefix = ByteArray(DEFAULT_BUFFER_SIZE)
+                val firstCount = from.read(prefix)
+                if (firstCount < 0 && file.sizeBytes > 0) throw IOException("The source is incomplete.")
+                val output = resolver.openOutputStream(destination, "w")
+                    ?: throw IOException("The chosen file could not be opened.")
+                openedDestination = true
+                output.use { to ->
+                    if (firstCount > 0) to.write(prefix, 0, firstCount)
+                    val count = firstCount.coerceAtLeast(0).toLong() + from.copyTo(to)
+                    if (count != file.sizeBytes) throw IOException("The copy size did not match the shared file.")
+                    to.flush()
+                }
+            }
+            mutableState.value = mutableState.value.copy(copyNotice = "Copy saved. The original was not changed.")
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            val message = if (openedDestination) {
+                "The copy did not finish. The original was not changed. The chosen location may contain an incomplete copy."
+            } else {
+                "Could not save the copy. Share the file again or choose another location. The picker may have created an empty file."
+            }
+            mutableState.value = mutableState.value.copy(error = message)
         }
     }
 

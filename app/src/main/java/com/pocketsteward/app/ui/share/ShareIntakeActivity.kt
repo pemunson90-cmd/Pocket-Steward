@@ -1,9 +1,12 @@
 package com.pocketsteward.app.ui.share
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -39,7 +42,7 @@ import com.pocketsteward.app.storage.FileRef
 import com.pocketsteward.app.storage.rawValue
 import com.pocketsteward.app.ui.theme.PocketStewardTheme
 
-/** Share intake grants source read authority only; all writes use approved, durable Copy tasks. */
+/** A one-file copy uses the system picker; organized imports still use approved Copy tasks. */
 class ShareIntakeActivity : ComponentActivity() {
     private val model: ShareIntakeViewModel by viewModels()
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +67,15 @@ class ShareIntakeActivity : ComponentActivity() {
                 var project by rememberSaveable { mutableStateOf("") }
                 var selected by remember(state.files) { mutableStateOf<Set<String>>(state.files.mapTo(hashSetOf()) { it.stableRef }) }
                 var pickerError by rememberSaveable { mutableStateOf<String?>(null) }
+                var pendingCopy by rememberSaveable { mutableStateOf<String?>(null) }
+                val copyPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                    val source = pendingCopy
+                    pendingCopy = null
+                    val destination = result.data?.data
+                    if (result.resultCode == Activity.RESULT_OK && destination != null && source != null) {
+                        model.saveCopy(source, destination)
+                    }
+                }
                 val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                     if (uri != null) {
                         runCatching {
@@ -76,8 +88,9 @@ class ShareIntakeActivity : ComponentActivity() {
                     LazyColumn(modifier = Modifier.fillMaxSize().padding(padding).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             Text("Import shared files", style = MaterialTheme.typography.headlineMedium)
-                            Text("Copies preserve the originals. Choose a destination, review every copy, then approve. Keep this screen open while importing if the source app supplied temporary access.")
-                            Text("Some Android providers require selecting their storage root so protection above destination folders can be verified.", style = MaterialTheme.typography.bodySmall)
+                            Text("Save a single copy with Android's file picker, or choose Organize copies to review a filing plan. Neither option changes the originals.")
+                            Text("Keep this screen open if the source app shared the file temporarily.", style = MaterialTheme.typography.bodySmall)
+                            state.copyNotice?.let { Text(it) }
                             if (state.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             (pickerError ?: state.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         }
@@ -90,7 +103,35 @@ class ShareIntakeActivity : ComponentActivity() {
                             item {
                                 OutlinedTextField(project, { project = it }, label = { Text("Project title (optional)") }, supportingText = { Text("A title keeps documents and images in one project. Leave blank to use type folders.") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !state.loading)
                                 Text("${selected.size} of ${state.files.size} selected")
-                                Button(onClick = { pickerError = null; picker.launch(null) }, enabled = selected.isNotEmpty() && !state.loading) { Text("Choose destination and build preview") }
+                                val single = state.files.singleOrNull { it.stableRef in selected }
+                                Button(
+                                    enabled = single != null && !state.loading && pendingCopy == null,
+                                    onClick = {
+                                        val file = single ?: return@Button
+                                        pickerError = null
+                                        model.clearCopyNotice()
+                                        pendingCopy = file.stableRef
+                                        val mimeType = MimeTypeMap.getSingleton()
+                                            .getMimeTypeFromExtension(file.extension.lowercase())
+                                            ?: "application/octet-stream"
+                                        try {
+                                            copyPicker.launch(
+                                                Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                                    .addCategory(Intent.CATEGORY_OPENABLE)
+                                                    .setType(mimeType)
+                                                    .putExtra(Intent.EXTRA_TITLE, file.displayName)
+                                            )
+                                        } catch (_: ActivityNotFoundException) {
+                                            pendingCopy = null
+                                            pickerError = "Android's file picker is unavailable."
+                                        }
+                                    },
+                                ) { Text("Save a copy") }
+                                if (single == null) Text("Select one file to save a copy.")
+                                OutlinedButton(
+                                    onClick = { pickerError = null; picker.launch(null) },
+                                    enabled = selected.isNotEmpty() && !state.loading && pendingCopy == null,
+                                ) { Text("Organize copies and review") }
                             }
                             items(state.files, key = { it.stableRef }) { file ->
                                 Row {
