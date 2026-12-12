@@ -7,11 +7,11 @@ The core release is offline. Every distributed update must use the canonical sig
 Use JDK 21, Android SDK with platform 36 and Build Tools 36.1.0, and the checked-in Gradle wrapper. Set JAVA_HOME and ANDROID_HOME for the development machine, not the phone.
 
 ```sh
-./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest
-python3 tools/verify_content_scope_sql.py
-python3 tools/verify_project_knowledge_sql.py
-python3 tools/verify_library_refresh_sql.py
+./gradlew assembleDebug
+./gradlew connectedDebugAndroidTest   # launch check only, needs a device or emulator
 ```
+
+Test purge 2026-12-12 (Pat's Dec 9 bare-minimum rule): the only kept check is `PocketStewardSmokeTest`, which confirms the app launches without crashing. All unit tests, other instrumentation tests and the `tools/verify_*.py` scripts are archived in `_to_delete/test-purge-20261212/` (see its `WHY.md`). `testDebugUnitTest` now has no sources.
 
 Instrumentation compilation does not execute tests on a phone/emulator. Keep device acceptance separate from the build receipt.
 

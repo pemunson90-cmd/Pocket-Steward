@@ -1,0 +1,224 @@
+# Test purge archive, 2026-12-12
+
+Pat's Dec 9 2026 rule: "all tests must be audited before they are run every time without fail. I want the literal actual bare minimum amount of testing." Duplicate, redundant and prove-a-point tests go to the archive with a note on why. Dec 4 2026: the only testing wanted is the bare minimum before a deliverable to confirm the app launches without crashing. No save tests unless Pat asks (exception: back out and resume in the same APK). No GitHub Actions unless Pat asks.
+
+Every file below was moved here with `git mv`, keeping its original path under this folder. Nothing was deleted. This folder is outside the Gradle source sets, so the release build is unchanged. Restore a file by moving it back to its original path.
+
+## Kept
+
+- `app/src/androidTest/java/com/pocketsteward/app/PocketStewardSmokeTest.kt`: the launch check. Starts MainActivity, waits for Compose to go idle and confirms the activity exists (no crash). Run with `./gradlew connectedDebugAndroidTest` on a device or emulator.
+- `app/src/androidTest/AndroidManifest.xml`: needed by the kept smoke test.
+
+No separate back-out-and-resume test file exists. The only background/foreground relaunch check is inline in the `device-acceptance` job of `.github/workflows/v1-1-development.yml` (left in place, see below).
+
+## Edits to kept files
+
+- `.github/workflows/app-completion.yml`: removed the five steps that ran the archived `tools/verify_*.py` scripts and `tools/test_release_tools.py`. Build, release build, offline-permission check and uploads are unchanged.
+- `.github/workflows/v1-1-development.yml`: removed the block that re-ran the archived `V1EndToEndAcceptanceTest` in airplane mode. The rest of the job is unchanged.
+- `BUILD_AND_RELEASE.md` and `tools/RELEASE.md`: validation steps now point here.
+
+## Files
+- app/src/androidTest/java/com/pocketsteward/app/OfflineContractTest.kt: permission contract test; duplicate of the INTERNET check in the build workflows
+- app/src/androidTest/java/com/pocketsteward/app/V1EndToEndAcceptanceTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/content/index/ContentIndexClearAcceptanceTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/data/db/FileRecordDaoScanBatchTest.kt: database persistence instrumentation test, save test, Pat ruled no save tests
+- app/src/androidTest/java/com/pocketsteward/app/executor/SafPlanExecutorRoundTripTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/executor/V1FilesystemRoundTripTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/executor/V1MutationDriftAcceptanceTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/scan/FileScannerInterruptionTest.kt: scan cancel/resume persistence test on an in-memory DB, not app back-out/resume; save test, Pat ruled no save tests
+- app/src/androidTest/java/com/pocketsteward/app/service/BackgroundWorkPolicyTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/storage/DirectStorageGatewayCopyTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/storage/DirectStorageGatewayMutationTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/storage/DirectStorageTestFixture.kt: androidTest helper used only by archived instrumentation tests
+- app/src/androidTest/java/com/pocketsteward/app/storage/NoReplaceMoveAcceptanceTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/androidTest/java/com/pocketsteward/app/storage/SafStorageGatewayAcceptanceTest.kt: instrumentation feature/acceptance test; launch is covered by PocketStewardSmokeTest
+- app/src/debug/AndroidManifest.xml: debug-only SAF DocumentsProvider fixture (and the manifest that registers it) used only by archived SAF instrumentation tests
+- app/src/debug/java/com/pocketsteward/app/storage/TestSafDocumentsProvider.kt: debug-only SAF DocumentsProvider fixture (and the manifest that registers it) used only by archived SAF instrumentation tests
+- app/src/test/java/com/pocketsteward/app/ai/AskAnswerProtocolTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ai/AskViewModelCancellationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ai/CoherenceFindingPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ai/CoherencePromptPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ai/CoherenceTextProtocolTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ai/IntentNormalizationProtocolTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/backup/PortableBackupTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/browser/BrowserLogicTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/cleanup/SortScopeTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/ContentExtractorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/ContentInspectionBudgetTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/ask/AskRetrievalTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/index/ContentEvidenceVerifierTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/index/ContentIndexFreshnessTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/index/ContentIndexInspectionTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/index/ContentIndexPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/index/ContentIndexScopesTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/index/ContentSearchPresentationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/content/index/ContentSearchViewTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/data/db/MigrationV3ToV4Test.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/data/db/ScanRecordMergeTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/data/settings/SettingsDefaultsTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/dedupe/DuplicateDetectorCacheTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/dedupe/KeeperSelectorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/diagnostics/CrashReportTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/diagnostics/LocalCrashDiagnosticsTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/evidence/EvidenceFingerprintTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/evidence/FileEvidenceInspectorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/evidence/ObservedEvidenceStoreTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/evidence/analysis/EvidenceAnalysisFoldersTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/evidence/analysis/EvidenceAnalysisRunnerTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/executor/CompositeFileIndexTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/executor/DestinationSnapshotTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/executor/InMemoryFileIndexNestedTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/executor/MovedFolderIndexTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/executor/MutationRecoveryCopyTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/executor/MutationRecoveryCoreTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/executor/MutationRunnerGateTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/executor/PlanExecutorResumeTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/executor/ScopeMatchingTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/executor/SingleFolderIndexTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/executor/StartupRecoveryPolicyTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/filing/ArchiveMemberFilingTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/DocumentTopicClassifierTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingAssignmentsTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingContinuationPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingFolderEvidenceTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingFreshnessTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingInventoryTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingReleaseConventionTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingReleaseDiscoveryTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingSourceAvailabilityTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingTaskInventoryTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/FilingWorkflowDestinationsTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/InboxFilingEngineTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/InboxFilingIntakeTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/InboxFilingPlanAdapterTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/LargeInboxFilingTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/NonProjectMediaFilingTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/ProjectEvidenceTermsTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/ProjectHomeRankingTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/filing/ReviewScaleBenchmarkTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/image/ImageAnalysisGateTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/image/ImageAttemptStoreTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/image/ImageCacheFreshnessTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/image/ImageEvidencePolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/image/ImageReviewBatchTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/intent/DeterministicIntentParserTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/intent/IntentPlanGeneratorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/intent/V1AcceptanceIntentTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/intent/V1CoreAcceptanceTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/intent/V1SelectedTreeAcceptanceTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/library/DirectoryInvalidationStoreTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/library/DirectoryRefreshPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/library/InboxObservationPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/library/InboxRefreshQueueTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/library/InboxWatchPlannerTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/library/LibraryPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/library/MutationInventoryPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/metadata/ArchiveEnricherIntegrationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/metadata/ArchiveInspectorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/metadata/MetadataEnricherFreshnessTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/metadata/MetadataEvidenceCacheTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/metadata/RarSevenZipInspectionTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/navigation/AdaptiveLayoutPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/navigation/ColdTabNavigationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/navigation/LargeTaskReadTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/navigation/LauncherEntryPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/navigation/TabNavigationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/picker/FolderPickerTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/DurablePlanCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/plan/NestedPlanSelectionTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/NestedPlanValidatorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/PlanSelectionTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/PlanTreeTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/PlanValidatorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/ReviewBaselinePolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/ReviewedPlanPackageTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/ReviewedSourcesTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/SafPlanValidatorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/SourcePreconditionTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/plan/V1FailureMatrixTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/projects/ProjectConsolidationPlannerTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/projects/ProjectDiscoveryOrderTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/projects/ProjectDiscoveryStoreTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/projects/ProjectKnowledgeDiscoveryTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/projects/ProjectKnowledgePolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/projects/ProjectRoleCatalogTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/report/FilingReconciliationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/report/InventoryExportTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/report/ProblemSetExportTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/report/TaskManifestJsonTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/report/TaskManifestTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/report/VerifiedManifestExporterTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/rules/RuleEngineTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/rules/UncategorizedTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/saved/CorrectionRulePolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/saved/DocumentTopicSettingsTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/saved/DocumentTopicTemplateTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/saved/HierarchyTemplateTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/saved/LastScanSessionCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/saved/NamedHierarchyTemplateCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/saved/OrganizationPreferenceCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/saved/ProjectHomeSettingsTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/saved/SavedSearchCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/saved/SavedWorkflowCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/saved/WorkflowPreferencesTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/scan/FileCategoryTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/scan/FileRefCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/scan/FileScannerInterruptionTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/scan/ScanReadPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/scan/ScanResumePolicyTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/scan/ScanRootSetTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/scheduled/ScheduledCleanupCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/scheduled/ScheduledReviewPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/semantic/CoherenceCandidateSelectorTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/semantic/SemanticGroupingEngineTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/semantic/SemanticPlanAdapterTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/share/ShareCopyPlannerTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/share/SharedContentMetadataTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/similarity/SimilarityEngineTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/stabilization/AuditStabilizationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/stabilization/ReviewPublicationTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/storage/DirectProtectionTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/storage/FileRefJournalCodecTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/storage/SafNativeFolderTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/storage/StorageCapacityPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ui/components/FileKindTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ui/evidence/FileEvidenceReportUiTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ui/onboarding/StorageAccessGrantPolicyTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ui/scan/FilingReviewUiTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/java/com/pocketsteward/app/ui/scan/ReviewDraftStoreTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/ui/scan/WorkflowPreferencesUiTest.kt: save/persistence/codec/migration unit test, Pat ruled no save tests
+- app/src/test/java/com/pocketsteward/app/versions/VersionChainsTest.kt: JVM unit/feature test; not a launch check
+- app/src/test/resources/archive-fixtures/README.md: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/SHA256SUMS: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/encrypted-content-rar4.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/encrypted-content-rar5.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/encrypted-content.7z: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/encrypted-headers-rar4.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/encrypted-headers-rar5.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/encrypted-headers.7z: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/entries-2001-rar4.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/entries-2001-rar5.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/entries-2001.7z: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/generate.sh: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/long-name-rar5.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/long-name.7z: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/multipart-rar4.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/multipart-rar5.part1.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/payload-64mib-zeros-rar5.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/payload-64mib-zeros.7z: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/project-release-plain-header.7z: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/project-release-rar4.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/project-release-rar5-solid.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/project-release-rar5.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/project-release.7z: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/unicode-rar4.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/unicode-rar5.rar: fixture data used only by archived unit tests
+- app/src/test/resources/archive-fixtures/unicode.7z: fixture data used only by archived unit tests
+- tools/audit/dev14/Dev14AuditProbeTest.kt: dev14 audit probe that asserts known defective behavior (test written to fail/prove a point) and its results/readme
+- tools/audit/dev14/PROBE_RESULTS.txt: dev14 audit probe that asserts known defective behavior (test written to fail/prove a point) and its results/readme
+- tools/audit/dev14/README.md: dev14 audit probe that asserts known defective behavior (test written to fail/prove a point) and its results/readme
+- tools/test_release_tools.py: unit test of the release tools (tests checking tools); not a launch check
+- tools/verify_content_scope_sql.py: host SQL/JNI verification script for one feature; not a launch check
+- tools/verify_library_refresh_sql.py: host SQL/JNI verification script for one feature; not a launch check
+- tools/verify_native_moves.py: host SQL/JNI verification script for one feature; not a launch check
+- tools/verify_project_knowledge_sql.py: host SQL/JNI verification script for one feature; not a launch check
