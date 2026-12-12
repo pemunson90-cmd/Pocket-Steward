@@ -10,4 +10,4 @@ After publishing the identical source, package with:
 python tools/package_release.py --apk app/build/outputs/apk/release/app-release.apk --build-tools "$ANDROID_HOME/build-tools/36.1.0" --output /tmp/pocket-release --published-source SOURCE_COMMIT
 ```
 
-The script verifies the canonical signer, offline permission invariant, matching version, clean tracked source and passing unit reports, then emits an APK ZIP, tracked-source ZIP and provenance. It never reads signing credentials. Run validation on the same source before packaging; existing test reports alone cannot prove which commit was tested. Verify the uploaded ZIP hash against the local package before sharing its download link. Hardware acceptance remains a separate gate.
+The script verifies the canonical signer, offline permission invariant, matching version and clean tracked source (no unit report required since Dec 11 2026; recorded failures still block), then emits an APK ZIP, tracked-source ZIP and provenance. It never reads signing credentials. Verify the uploaded ZIP hash against the local package before sharing its download link. Hardware acceptance remains a separate gate.

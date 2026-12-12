@@ -73,8 +73,9 @@ def main():
     if provenance['versionName'] != args.version or provenance['signerSHA256'] != SIGNER or provenance['internetPermission']:
         parser.error('Package version, signer or offline invariant is invalid.')
     tests = provenance['unitTests']
-    if tests['tests'] <= 0 or tests['failures'] or tests['errors']:
-        parser.error('Passing unit provenance is required.')
+    # Pat, Dec 11 2026: "Yes, relax them". Zero unit tests is allowed; recorded failures still block.
+    if tests['failures'] or tests['errors']:
+        parser.error('Provenance records failing unit tests.')
     source = provenance['publishedSourceCommit']
     if not re.fullmatch(r'[0-9a-f]{40}', source):
         parser.error('Exact published source commit is required.')

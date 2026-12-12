@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package an already signed, tested APK; never reads signing credentials."""
+"""Package an already signed APK; never reads signing credentials."""
 import argparse
 import hashlib
 import json
@@ -43,9 +43,10 @@ def main():
     for report in (ROOT / 'app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
         suites.append(ET.parse(report).getroot())
     counts = {k: sum(int(s.get(k, 0)) for s in suites) for k in ('tests', 'failures', 'errors')}
-    if not suites or counts['failures'] or counts['errors']:
-        parser.error('A passing unit-test report is required.')
-    # Reports document validation; run tests/lint/build on this commit before calling.
+    # Pat, Dec 11 2026: "Yes, relax them". Unit tests are archived under his Dec 9 rule,
+    # so no report is required; a report that exists and shows failures still blocks.
+    if counts['failures'] or counts['errors']:
+        parser.error('The unit-test report that exists shows failures.')
     destination = args.output.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     prefix = f'PocketSteward-{version[2]}'

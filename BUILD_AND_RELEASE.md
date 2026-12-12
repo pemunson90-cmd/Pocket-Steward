@@ -51,7 +51,7 @@ python3 tools/package_release.py \
   --published-source PUBLIC_COMMIT_SHA
 ```
 
-The package includes the APK, signer/version/hash/source provenance, current DEV-number tutorial and completion progress; a separate tracked-source ZIP excludes untracked private keys. The packaging helper requires clean tracked files and passing unit reports. Run validation on that source before packaging; report files alone do not prove the current commit was tested.
+The package includes the APK, signer/version/hash/source provenance, current DEV-number tutorial and completion progress; a separate tracked-source ZIP excludes untracked private keys. The packaging helper requires clean tracked files. Unit tests are archived (Pat, Dec 11 2026: "Yes, relax them"), so no unit report is required; a report that shows failures still blocks.
 
 Publish immutable download URLs and retrieve the public ZIP again. Verify both its ZIP digest and its embedded APK digest against the local package/provenance before announcing it. Reference the exact source commit and state device acceptance honestly. Install the canonical update over the existing app; uninstalling would lose its private data.
 
