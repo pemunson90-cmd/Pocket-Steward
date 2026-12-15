@@ -23,8 +23,8 @@ android {
         applicationId = "com.pocketsteward.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 59
-        versionName = "1.4.0-dev19"
+        versionCode = 60
+        versionName = "1.4.0-dev20"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

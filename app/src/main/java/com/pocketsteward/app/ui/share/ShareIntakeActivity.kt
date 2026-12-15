@@ -17,6 +17,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import com.pocketsteward.app.ui.scan.formatBytes
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,7 +48,7 @@ import com.pocketsteward.app.storage.FileRef
 import com.pocketsteward.app.storage.rawValue
 import com.pocketsteward.app.ui.theme.PocketStewardTheme
 
-/** A one-file copy uses the system picker; organized imports still use approved Copy tasks. */
+/** A one-file copy uses the system picker; several files to one folder, and organized imports, use approved Copy tasks. */
 class ShareIntakeActivity : ComponentActivity() {
     private val model: ShareIntakeViewModel by viewModels()
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,11 +90,19 @@ class ShareIntakeActivity : ComponentActivity() {
                         }.onSuccess { model.prepare(it, project, selected) }.onFailure { pickerError = it.message }
                     }
                 }
+                val flatPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                    if (uri != null) {
+                        runCatching {
+                            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri)).toString()
+                        }.onSuccess { model.prepareFlat(it, selected) }.onFailure { pickerError = it.message }
+                    }
+                }
                 Scaffold { padding ->
                     LazyColumn(modifier = Modifier.fillMaxSize().padding(padding).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             Text("Import shared files", style = MaterialTheme.typography.headlineMedium)
-                            Text("Save a single copy with Android's file picker, or choose Organize copies to review a filing plan. Neither option changes the originals.")
+                            Text("Save copies where you choose, or pick Organize copies to have them filed into folders for you. The originals are never changed.")
                             Text("Keep this screen open if the source app shared the file temporarily.", style = MaterialTheme.typography.bodySmall)
                             state.copyNotice?.let { Text(it) }
                             if (state.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -102,41 +116,77 @@ class ShareIntakeActivity : ComponentActivity() {
                         } else if (state.preview == null) {
                             item {
                                 OutlinedTextField(project, { project = it }, label = { Text("Project title (optional)") }, supportingText = { Text("A title keeps documents and images in one project. Leave blank to use type folders.") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !state.loading)
-                                Text("${selected.size} of ${state.files.size} selected")
+                                Text("${selected.size} of ${state.files.size} selected", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
                                 val single = state.files.singleOrNull { it.stableRef in selected }
-                                Button(
-                                    enabled = single != null && !state.loading && pendingCopy == null,
-                                    onClick = {
-                                        val file = single ?: return@Button
-                                        pickerError = null
-                                        model.clearCopyNotice()
-                                        pendingCopy = file.stableRef
-                                        val mimeType = MimeTypeMap.getSingleton()
-                                            .getMimeTypeFromExtension(file.extension.lowercase())
-                                            ?: "application/octet-stream"
-                                        try {
-                                            copyPicker.launch(
-                                                Intent(Intent.ACTION_CREATE_DOCUMENT)
-                                                    .addCategory(Intent.CATEGORY_OPENABLE)
-                                                    .setType(mimeType)
-                                                    .putExtra(Intent.EXTRA_TITLE, file.displayName)
-                                            )
-                                        } catch (_: ActivityNotFoundException) {
-                                            pendingCopy = null
-                                            pickerError = "Android's file picker is unavailable."
-                                        }
-                                    },
-                                ) { Text("Save a copy") }
-                                if (single == null) Text("Select one file to save a copy.")
-                                OutlinedButton(
-                                    onClick = { pickerError = null; picker.launch(null) },
-                                    enabled = selected.isNotEmpty() && !state.loading && pendingCopy == null,
-                                ) { Text("Organize copies and review") }
+                                val busy = state.loading || pendingCopy != null
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                                    if (selected.size <= 1) {
+                                        Button(
+                                            enabled = single != null && !busy,
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                            onClick = {
+                                                val file = single ?: return@Button
+                                                pickerError = null
+                                                model.clearCopyNotice()
+                                                pendingCopy = file.stableRef
+                                                val mimeType = MimeTypeMap.getSingleton()
+                                                    .getMimeTypeFromExtension(file.extension.lowercase())
+                                                    ?: "application/octet-stream"
+                                                try {
+                                                    copyPicker.launch(
+                                                        Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                                            .addCategory(Intent.CATEGORY_OPENABLE)
+                                                            .setType(mimeType)
+                                                            .putExtra(Intent.EXTRA_TITLE, file.displayName)
+                                                    )
+                                                } catch (_: ActivityNotFoundException) {
+                                                    pendingCopy = null
+                                                    pickerError = "Android's file picker is unavailable."
+                                                }
+                                            },
+                                        ) { Text("Save a copy") }
+                                    } else {
+                                        // Several files: one folder pick, then one review, instead of saving them one at a time.
+                                        Button(
+                                            enabled = !busy,
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                            onClick = {
+                                                pickerError = null
+                                                model.clearCopyNotice()
+                                                try {
+                                                    flatPicker.launch(null)
+                                                } catch (_: ActivityNotFoundException) {
+                                                    pickerError = "Android's folder picker is unavailable."
+                                                }
+                                            },
+                                        ) { Text("Save ${selected.size} copies to one folder") }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { pickerError = null; picker.launch(null) },
+                                        enabled = selected.isNotEmpty() && !busy,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                    ) { Text("Organize copies and review") }
+                                }
                             }
                             items(state.files, key = { it.stableRef }) { file ->
-                                Row {
-                                    Checkbox(file.stableRef in selected, { checked -> selected = if (checked) selected + file.stableRef else selected - file.stableRef }, enabled = !state.loading)
-                                    Column { Text(file.displayName); Text("${file.sizeBytes} bytes", style = MaterialTheme.typography.bodySmall) }
+                                val checked = file.stableRef in selected
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .toggleable(
+                                            value = checked,
+                                            enabled = !state.loading,
+                                            role = Role.Checkbox,
+                                            onValueChange = { on -> selected = if (on) selected + file.stableRef else selected - file.stableRef },
+                                        )
+                                        .heightIn(min = 56.dp),
+                                ) {
+                                    Checkbox(checked, onCheckedChange = null, enabled = !state.loading, modifier = Modifier.padding(end = 16.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(formatBytes(file.sizeBytes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                         } else {
@@ -144,8 +194,10 @@ class ShareIntakeActivity : ComponentActivity() {
                             item {
                                 Text("Review ${preview.files.size} copies", style = MaterialTheme.typography.titleLarge)
                                 Text("Destination: ${preview.root.rawValue()}")
-                                Button(onClick = model::approve, enabled = !state.loading) { Text("Approve and copy ${preview.files.size} files") }
-                                OutlinedButton(onClick = model::edit, enabled = !state.loading) { Text("Change selection or destination") }
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                                    Button(onClick = model::approve, enabled = !state.loading, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Approve and copy ${preview.files.size} files") }
+                                    OutlinedButton(onClick = model::edit, enabled = !state.loading, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Change selection or destination") }
+                                }
                             }
                             items(preview.operations) { operation ->
                                 when (operation) {

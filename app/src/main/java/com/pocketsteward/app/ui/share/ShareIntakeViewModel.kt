@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketsteward.app.PocketStewardApplication
+import com.pocketsteward.app.browser.BrowserLogic
 import com.pocketsteward.app.data.db.FileRecord
 import com.pocketsteward.app.executor.InMemoryFileIndex
 import com.pocketsteward.app.filing.FilingArtifact
@@ -17,6 +18,7 @@ import com.pocketsteward.app.share.ShareCopyPlanner
 import com.pocketsteward.app.storage.FileMetadata
 import com.pocketsteward.app.storage.FileRef
 import com.pocketsteward.app.storage.StorageAccessMode
+import com.pocketsteward.app.storage.parseFileRef
 import com.pocketsteward.app.storage.rawValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +125,34 @@ class ShareIntakeViewModel(application: Application) : AndroidViewModel(applicat
             file.stableRef to current
         }
         mutableState.value = mutableState.value.copy(preview = SharedPreview(root, project, files, operations, reviewed), error = null)
+    }
+
+    /**
+     * Several shared files into one chosen folder, side by side, with no
+     * sorting into subfolders. A name already taken there gets " (2)" rather
+     * than stopping the whole save. It is still a reviewed plan of Copy steps,
+     * so it has the same progress, recovery and undo as an organized import.
+     */
+    fun prepareFlat(rootUri: String, selected: Set<String>) = work {
+        val files = mutableState.value.files.filter { it.stableRef in selected }
+        require(files.isNotEmpty()) { "Select files to save." }
+        val root = FileRef.Saf(rootUri)
+        val index = snapshot(root, "", files)
+        val taken = gateway.listChildren(root).mapTo(hashSetOf()) { it.displayName }
+        val operations = files.map { file ->
+            require(file.displayName.isNotBlank() && file.displayName !in setOf(".", "..") && file.displayName.none { it == '/' || it == '\\' || it.isISOControl() }) { "The shared filename is unsafe. Rename it in its source app first." }
+            val name = BrowserLogic.uniqueName(file.displayName, taken)
+            taken += name
+            PlannedOperation.Copy(parseFileRef(file.stableRef), FileRef.Child(root, name), "Copy shared file; preserve the original")
+        }
+        val validated = PlanValidator.validate(operations, index)
+        require(validated.rejected.isEmpty() && validated.accepted.size == operations.size) { "The folder changed while preparing. Choose it again." }
+        val reviewed = files.associate { file ->
+            val current = SourcePreconditions.capture(gateway, FileRef.Saf(file.stableRef))
+            require(SourcePreconditions.matches(requireNotNull(SourcePreconditions.from(file)), current)) { "A shared source changed while preparing the review. Share it again." }
+            file.stableRef to current
+        }
+        mutableState.value = mutableState.value.copy(preview = SharedPreview(root, "", files, operations, reviewed), error = null)
     }
 
     fun edit() { if (!mutableState.value.loading && mutableState.value.taskId == null) mutableState.value = mutableState.value.copy(preview = null, error = null) }
