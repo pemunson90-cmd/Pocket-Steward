@@ -19,10 +19,18 @@
 - aapt dump permissions: INTERNET count 0.
 - Zip check: the APK extracted from the delivered zip has the same SHA-256 as the APK.
 
-## Checks that did not run
+## Launch check (run once, 2026-12-15, after Pat asked for an emulator)
 
-- Launch check PocketStewardSmokeTest (the only kept test) was audited and is still relevant, but it did not run. `adb devices` printed an empty "List of devices attached" and no emulator is installed on this PC.
-- No install on the phone. No CI run. No merge to main.
+- First pass: no device or emulator, so it did not run. An emulator was then installed on the PC.
+- Emulator: SDK emulator plus system-images;android-34;google_apis;x86_64 in C:\Users\Archi\.loc-android\sdk; AVD PocketSteward_Launch_API34 (pixel_6) in C:\Users\Archi\.android\avd. Acceleration: "WHPX(10.0.26200) is installed and usable". ABIs: "x86_64,arm64-v8a".
+- App under test: the delivered APK from OneDrive > Patbox > Games, SHA-256 1a781efb...a178, installed unchanged. The device reported "versionCode=60" and "versionName=1.4.0-dev20".
+- Test APK: the existing androidTest source, built for the release variant (assembleReleaseAndroidTest with a scratch init script that set testBuildType = release, outside the repo) and signed with the same key, signer b9057dd6...1935. No test was added or changed.
+- Command: am instrument -w -r -e class com.pocketsteward.app.PocketStewardSmokeTest com.pocketsteward.app.test/androidx.test.runner.AndroidJUnitRunner
+- Output: "test=activityComposesWithoutCrashing", "INSTRUMENTATION_STATUS_CODE: 0", "Time: 2.411", "OK (1 test)".
+
+## Not checked
+
+- No install on the Fold itself. No CI run. No merge to main.
 
 ## Delivery
 
