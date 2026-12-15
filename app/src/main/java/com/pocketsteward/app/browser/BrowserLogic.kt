@@ -145,13 +145,35 @@ object BrowserLogic {
         return PasteResult(ops, skipped)
     }
 
-    private fun expandFolderCopy(folder: WalkedFolder, parent: FileRef, name: String, ops: MutableList<PlannedOperation>) {
-        ops += PlannedOperation.CreateDirectory(parent, name, "Copy of folder ${folder.name}.")
+    private fun expandFolderCopy(
+        folder: WalkedFolder,
+        parent: FileRef,
+        name: String,
+        ops: MutableList<PlannedOperation>,
+        folderReason: (WalkedFolder) -> String = { "Copy of folder ${it.name}." },
+        fileReason: (WalkedFolder) -> String = { "Copied with folder ${it.name}." },
+    ) {
+        ops += PlannedOperation.CreateDirectory(parent, name, folderReason(folder))
         val created = parent.child(name)
         folder.files.forEach { (ref, fileName) ->
-            ops += PlannedOperation.Copy(ref, created.child(fileName), "Copied with folder ${folder.name}.")
+            ops += PlannedOperation.Copy(ref, created.child(fileName), fileReason(folder))
         }
-        folder.folders.forEach { sub -> expandFolderCopy(sub, created, sub.name, ops) }
+        folder.folders.forEach { sub -> expandFolderCopy(sub, created, sub.name, ops, folderReason, fileReason) }
+    }
+
+    /**
+     * The steps that land an unpacked zip: [unpacked] is the tree already
+     * extracted to scratch space, and it arrives under [destination] as a
+     * folder called [name], one create-folder or copy step per entry.
+     */
+    fun unpack(unpacked: WalkedFolder, destination: FileRef, name: String, zipName: String): List<PlannedOperation> {
+        val ops = mutableListOf<PlannedOperation>()
+        expandFolderCopy(
+            unpacked, destination, name, ops,
+            folderReason = { "Folder unpacked from $zipName." },
+            fileReason = { "Unpacked from $zipName." },
+        )
+        return ops
     }
 
     fun rename(item: BrowserItem, newName: String): PlannedOperation.Rename =

@@ -3,4 +3,12 @@
     <external-path
         name="external"
         path="." />
+    <!-- SD cards and USB drives mount under /storage, outside the primary volume above. -->
+    <root-path
+        name="volumes"
+        path="storage/" />
+    <!-- Zip and unzip work is staged in the app's private cache before it is copied into place. -->
+    <cache-path
+        name="staging"
+        path="browser-staging/" />
 </paths>

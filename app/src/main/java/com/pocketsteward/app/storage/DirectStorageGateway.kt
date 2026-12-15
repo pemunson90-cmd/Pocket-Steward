@@ -205,8 +205,10 @@ class DirectStorageGateway(
      */
     override suspend fun trashDestination(source: FileRef): FileRef {
         val sourceFile = File(source.requirePath())
-        val externalRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         val sourcePath = sourceFile.absolutePath
+        // Each volume keeps its own Trash, so trashing on an SD card or USB
+        // drive is a rename on that drive, never a copy across drives.
+        val externalRoot = DirectVolumes.rootFor(context, sourcePath)
         require(sourcePath.startsWith("$externalRoot/")) {
             "Source is outside external storage, can't compute a Trash path: $sourcePath"
         }
@@ -230,7 +232,7 @@ class DirectStorageGateway(
         // than planned. Without this, trashing a file from any folder whose
         // mirror didn't exist yet failed. Nothing outside the Trash root is
         // ever created by this path.
-        val trashRoot = File(Environment.getExternalStorageDirectory(), TRASH_RELATIVE_ROOT).absolutePath
+        val trashRoot = File(DirectVolumes.rootFor(context, sourceFile.absolutePath), TRASH_RELATIVE_ROOT).absolutePath
         val parent = destinationFile.parentFile
         if (parent != null && !parent.isDirectory &&
             (parent.absolutePath == trashRoot || parent.absolutePath.startsWith("$trashRoot/"))
@@ -258,11 +260,11 @@ class DirectStorageGateway(
     }
 
     private fun protectionFailure(sourceFile: File): MutationResult.Failure? =
-        DirectProtection.refusal(Environment.getExternalStorageDirectory().absolutePath, sourceFile.absolutePath)
+        DirectProtection.refusal(DirectVolumes.rootFor(context, sourceFile.absolutePath), sourceFile.absolutePath)
             ?.let { MutationResult.Failure(it) }
 
     private fun protectionFailureDestination(destinationFile: File): MutationResult.Failure? =
-        DirectProtection.refusalDestination(Environment.getExternalStorageDirectory().absolutePath, destinationFile.absolutePath)
+        DirectProtection.refusalDestination(DirectVolumes.rootFor(context, destinationFile.absolutePath), destinationFile.absolutePath)
             ?.let { MutationResult.Failure(it) }
 
     private suspend fun moveFile(sourceFile: File, destinationFile: File): MutationResult {

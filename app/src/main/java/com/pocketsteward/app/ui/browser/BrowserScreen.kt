@@ -9,12 +9,21 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +45,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -45,6 +60,8 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -83,10 +100,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -102,6 +122,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.pocketsteward.app.PocketStewardApplication
 import com.pocketsteward.app.R
 import com.pocketsteward.app.browser.BrowserItem
+import com.pocketsteward.app.browser.BrowserLogic
+import com.pocketsteward.app.data.settings.PinnedFolder
 import com.pocketsteward.app.browser.BrowserSort
 import com.pocketsteward.app.browser.ClipMode
 import com.pocketsteward.app.browser.SortKey
@@ -139,6 +161,15 @@ fun BrowserScreen(
     var renameTarget by remember { mutableStateOf<BrowserItem?>(null) }
     var newFolderOpen by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<BrowserItem?>(null) }
+    var menuTarget by remember { mutableStateOf<BrowserItem?>(null) }
+    var zipTarget by remember { mutableStateOf<List<BrowserItem>?>(null) }
+    var searchHere by rememberSaveable { mutableStateOf(true) }
+    // The folder a search can be limited to: the one on screen, or the one the current results came from.
+    val searchScope: Pair<FileRef, String>? = when (val loc = s.location) {
+        is BrowserLocation.Folder -> loc.ref to (s.crumbs.lastOrNull()?.name ?: loc.ref.displayName())
+        is BrowserLocation.Search -> loc.within?.let { it to (loc.withinName ?: it.displayName()) }
+        else -> null
+    }
     var pickPicked by remember { mutableStateOf<Map<String, BrowserItem>>(emptyMap()) }
     val pickSelection = pickPicked.keys
 
@@ -179,7 +210,8 @@ fun BrowserScreen(
                     query = query,
                     onQuery = { query = it },
                     onSubmit = {
-                        vm.search(query)
+                        val scope = searchScope?.takeIf { searchHere }
+                        vm.search(query, scope?.first, scope?.second)
                         searching = false
                     },
                     onClose = { searching = false },
@@ -193,6 +225,7 @@ fun BrowserScreen(
                     onToggleHidden = vm::toggleHidden,
                     onToggleGrid = vm::toggleGrid,
                     onProtect = vm::protectCurrentFolder,
+                    onTogglePin = { s.currentFolder?.let { vm.togglePin(it, s.crumbs.lastOrNull()?.name ?: it.displayName()) } },
                     onCancelPick = onCancelPick,
                 )
             }
@@ -208,9 +241,10 @@ fun BrowserScreen(
                 s.inSelection -> SelectionActions(
                     s = s,
                     onShare = { shareItems(context, s.selectedItems) },
-                    onCut = vm::cut,
-                    onCopy = vm::copy,
+                    onMove = { vm.chooseDestination(ClipMode.MOVE, s.selectedItems) },
+                    onCopy = { vm.chooseDestination(ClipMode.COPY, s.selectedItems) },
                     onRename = { renameTarget = s.selectedItems.singleOrNull() },
+                    onZip = { zipTarget = s.selectedItems },
                     onTrash = vm::trashSelected,
                     onDetails = { detailsTarget = s.selectedItems.singleOrNull() },
                 )
@@ -240,15 +274,26 @@ fun BrowserScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
+            if (searching && searchScope != null) {
+                SearchScopeRow(
+                    folderName = searchScope.second,
+                    here = searchHere,
+                    onHere = { searchHere = it },
+                )
+            }
             when {
                 !s.ready -> Box(Modifier.fillMaxSize())
                 s.noAccess -> Centered("Pocket Steward needs storage access to show your files. Grant it in Settings.")
                 s.location == BrowserLocation.Home -> BrowserHome(
                     s = s,
+                    picking = pick != null,
                     onSearch = { searching = true },
                     onCategory = vm::openCategory,
                     onRoot = vm::openRoot,
                     onFolder = { ref, name -> vm.openFolder(ref, name) },
+                    onVolume = vm::openVolume,
+                    onPinned = vm::openPinned,
+                    onUnpin = vm::unpin,
                 )
                 else -> Column(Modifier.fillMaxSize()) {
                     if (s.location is BrowserLocation.Folder) Crumbs(s.crumbs, vm::openCrumb)
@@ -268,9 +313,13 @@ fun BrowserScreen(
                                     pick != null && pick.multiple -> pickPicked =
                                         if (item.key in pickPicked) pickPicked - item.key else pickPicked + (item.key to item)
                                     pick != null -> onPicked(listOf(item))
+                                    // A zip opens its actions, with "Unpack here" on top.
+                                    isZip(item) -> menuTarget = item
                                     else -> openItem(context, item)
                                 }
                             },
+                            onMenu = if (pick == null) { item -> menuTarget = item } else null,
+                            onMore = vm::showMoreResults,
                             onLongPress = { item ->
                                 if (pick == null) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -319,8 +368,69 @@ fun BrowserScreen(
             onDismiss = { newFolderOpen = false },
         )
     }
-    detailsTarget?.let { item -> DetailsDialog(item) { detailsTarget = null } }
+    detailsTarget?.let { item ->
+        LaunchedEffect(item.key) { if (item.isDirectory) vm.measureFolder(item) }
+        DetailsDialog(item, s.folderSize?.takeIf { it.key == item.key }) {
+            detailsTarget = null
+            vm.clearFolderSize()
+        }
+    }
+    menuTarget?.let { item ->
+        ItemActionsSheet(
+            item = item,
+            pinned = item.isDirectory && s.isPinned(item.ref),
+            showLocation = s.location !is BrowserLocation.Folder,
+            canZip = s.mode == com.pocketsteward.app.storage.StorageAccessMode.DIRECT,
+            onDismiss = { menuTarget = null },
+            onAction = { action ->
+                menuTarget = null
+                when (action) {
+                    ItemAction.OPEN -> if (item.isDirectory) vm.openFolder(item.ref, item.name) else openItem(context, item)
+                    ItemAction.OPEN_WITH -> openItem(context, item, chooser = true)
+                    ItemAction.UNZIP -> vm.unzip(item)
+                    ItemAction.SHARE -> shareItems(context, listOf(item))
+                    ItemAction.MOVE -> vm.chooseDestination(ClipMode.MOVE, listOf(item))
+                    ItemAction.COPY -> vm.chooseDestination(ClipMode.COPY, listOf(item))
+                    ItemAction.RENAME -> renameTarget = item
+                    ItemAction.ZIP -> zipTarget = listOf(item)
+                    ItemAction.PIN -> vm.togglePin(item.ref, item.name)
+                    ItemAction.SHOW_IN_FOLDER -> vm.showInFolder(item)
+                    ItemAction.SELECT -> vm.toggleSelected(item)
+                    ItemAction.DETAILS -> detailsTarget = item
+                    ItemAction.TRASH -> vm.trash(listOf(item))
+                }
+            },
+        )
+    }
+    zipTarget?.let { items ->
+        NameDialog(
+            title = if (items.size == 1) "Zip ${items.single().name}" else "Zip ${items.size} items",
+            initial = if (items.size == 1) items.single().name.substringBeforeLast('.').ifBlank { items.single().name } else "Archive",
+            confirm = "Zip",
+            suffix = ".zip",
+            onConfirm = { name ->
+                zipTarget = null
+                vm.zip(items, name)
+            },
+            onDismiss = { zipTarget = null },
+        )
+    }
+    s.destination?.let { d ->
+        DestinationSheet(
+            d = d,
+            s = s,
+            onOpen = vm::destinationOpen,
+            onCrumb = vm::destinationCrumb,
+            onUp = vm::destinationUp,
+            onConfirm = { vm.destinationConfirm() },
+            onConfirmNewFolder = { name -> vm.destinationConfirm(name) },
+            onBrowseInstead = vm::destinationBrowseInstead,
+            onDismiss = vm::dismissDestination,
+        )
+    }
 }
+
+private fun isZip(item: BrowserItem): Boolean = !item.isDirectory && BrowserLogic.extensionOf(item.name) == "zip"
 
 // ---- Top bars ---------------------------------------------------------------
 
@@ -335,6 +445,7 @@ private fun MainTopBar(
     onToggleHidden: () -> Unit,
     onToggleGrid: () -> Unit,
     onProtect: () -> Unit,
+    onTogglePin: () -> Unit,
     onCancelPick: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -342,7 +453,7 @@ private fun MainTopBar(
         BrowserLocation.Home -> if (pick != null) "Choose a file" else "Files"
         is BrowserLocation.Folder -> s.crumbs.lastOrNull()?.name ?: "Folder"
         is BrowserLocation.Category -> loc.category.label
-        is BrowserLocation.Search -> "“${loc.query}”"
+        is BrowserLocation.Search -> "“${loc.query}”" + (loc.withinName?.let { " in $it" } ?: "")
     }
     TopAppBar(
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -380,6 +491,11 @@ private fun MainTopBar(
                     DropdownMenuItem(text = { Text(if (s.grid) "Show as list" else "Show as grid") }, onClick = { menu = false; onToggleGrid() })
                     DropdownMenuItem(text = { Text(if (s.showHidden) "Hide hidden files" else "Show hidden files") }, onClick = { menu = false; onToggleHidden() })
                     if (pick == null && s.currentFolder != null) {
+                        val pinnedNow = s.currentFolder?.let(s::isPinned) == true
+                        DropdownMenuItem(
+                            text = { Text(if (pinnedNow) "Unpin this folder" else "Pin this folder") },
+                            onClick = { menu = false; onTogglePin() },
+                        )
                         DropdownMenuItem(text = { Text("Protect this folder") }, onClick = { menu = false; onProtect() })
                     }
                 }
@@ -422,12 +538,17 @@ private fun SearchTopBar(query: String, onQuery: (String) -> Unit, onSubmit: () 
 @Composable
 private fun BrowserHome(
     s: BrowserUiState,
+    picking: Boolean,
     onSearch: () -> Unit,
     onCategory: (BrowserCategory) -> Unit,
     onRoot: () -> Unit,
     onFolder: (FileRef, String) -> Unit,
+    onVolume: (VolumeInfo) -> Unit,
+    onPinned: (PinnedFolder) -> Unit,
+    onUnpin: (PinnedFolder) -> Unit,
 ) {
     val home = s.home
+    var editingPins by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -475,6 +596,61 @@ private fun BrowserHome(
                             modifier = Modifier.padding(top = 6.dp),
                         )
                     }
+                }
+            }
+        }
+        items(home?.volumes.orEmpty(), key = { "v:" + it.ref.rawValue() }) { volume ->
+            Card(onClick = { onVolume(volume) }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(BrowserIcons.Drive, contentDescription = null, modifier = Modifier.size(28.dp))
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(volume.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (volume.readOnly) {
+                                Text(
+                                    "Read only: you can open and copy from it, not change it",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    val total = volume.totalBytes
+                    val free = volume.freeBytes
+                    if (total != null && free != null && total > 0) {
+                        LinearProgressIndicator(
+                            progress = { ((total - free).toFloat() / total).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        )
+                        Text(
+                            "${formatBytes(total - free)} used of ${formatBytes(total)} · ${formatBytes(free)} free",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (s.pinned.isNotEmpty()) {
+            item(key = "pinned") {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Pinned",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                        )
+                        if (!picking) {
+                            TextButton(onClick = { editingPins = !editingPins }) { Text(if (editingPins) "Done" else "Edit") }
+                        }
+                    }
+                    PinnedChips(
+                        pins = s.pinned,
+                        editing = editingPins && !picking,
+                        onOpen = onPinned,
+                        onRemove = onUnpin,
+                    )
                 }
             }
         }
@@ -543,6 +719,46 @@ private fun BrowserHome(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PinnedChips(
+    pins: List<PinnedFolder>,
+    editing: Boolean,
+    onOpen: (PinnedFolder) -> Unit,
+    onRemove: (PinnedFolder) -> Unit,
+) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        pins.forEach { pin ->
+            AssistChip(
+                onClick = { if (editing) onRemove(pin) else onOpen(pin) },
+                label = { Text(pin.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp)) },
+                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = if (editing) {
+                    { Icon(Icons.Default.Close, contentDescription = "Unpin ${pin.name}", modifier = Modifier.size(18.dp)) }
+                } else {
+                    null
+                },
+            )
+        }
+    }
+}
+
+/** "This folder" or "Everywhere", shown under the search box when the search began inside a folder. */
+@Composable
+private fun SearchScopeRow(folderName: String, here: Boolean, onHere: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(
+            selected = here,
+            onClick = { onHere(true) },
+            label = { Text("In $folderName", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp)) },
+        )
+        FilterChip(selected = !here, onClick = { onHere(false) }, label = { Text("Everywhere") })
+    }
+}
+
 private fun categorySample(cat: BrowserCategory): String = when (cat) {
     BrowserCategory.IMAGES -> "a.jpg"
     BrowserCategory.VIDEOS -> "a.mp4"
@@ -582,6 +798,8 @@ private fun ItemsPane(
     items: List<BrowserItem>,
     pickSelection: Set<String>,
     onOpen: (BrowserItem) -> Unit,
+    onMenu: ((BrowserItem) -> Unit)?,
+    onMore: () -> Unit,
     onLongPress: (BrowserItem) -> Unit,
     onShowInFolder: (BrowserItem) -> Unit,
 ) {
@@ -601,7 +819,14 @@ private fun ItemsPane(
             modifier = Modifier.fillMaxSize(),
         ) {
             items(items, key = { it.key }) { item ->
-                GridCell(item, selected = item.key in s.selection || item.key in pickSelection, onOpen, onLongPress, Modifier.animateItem())
+                GridCell(
+                    item = item,
+                    selected = item.key in s.selection || item.key in pickSelection,
+                    onOpen = onOpen,
+                    onLongPress = onLongPress,
+                    onMenu = onMenu.takeIf { !s.inSelection && pickSelection.isEmpty() },
+                    modifier = Modifier.animateItem(),
+                )
             }
         }
         return
@@ -617,10 +842,20 @@ private fun ItemsPane(
                 selected = item.key in s.selection || item.key in pickSelection,
                 showLocation = mixed,
                 onOpen = onOpen,
+                onMenu = onMenu,
                 onLongPress = onLongPress,
                 onShowInFolder = onShowInFolder,
                 modifier = Modifier.animateItem(),
             )
+        }
+        if (s.location is BrowserLocation.Search && s.moreResults) {
+            item(key = "more") {
+                OutlinedButton(
+                    onClick = onMore,
+                    enabled = !s.loading,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp),
+                ) { Text(if (s.loading) "Looking…" else "Show more results") }
+            }
         }
         if (s.contentHits.isNotEmpty()) {
             item(key = "h-inside") { SectionLabel("Inside files") }
@@ -649,6 +884,7 @@ private fun ItemRow(
     selected: Boolean,
     showLocation: Boolean,
     onOpen: (BrowserItem) -> Unit,
+    onMenu: ((BrowserItem) -> Unit)?,
     onLongPress: (BrowserItem) -> Unit,
     onShowInFolder: (BrowserItem) -> Unit,
     modifier: Modifier = Modifier,
@@ -664,7 +900,7 @@ private fun ItemRow(
                 onLongClick = { onLongPress(item) },
                 onLongClickLabel = "Select",
             )
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(start = 16.dp, end = if (selectionMode) 16.dp else 4.dp, top = 10.dp, bottom = 10.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = (if (item.isDirectory) "Folder " else "") + item.name + ", " + detail
                 if (selectionMode) stateDescription = if (selected) "Selected" else "Not selected"
@@ -685,6 +921,14 @@ private fun ItemRow(
         }
         if (selectionMode) {
             Checkbox(checked = selected, onCheckedChange = { onOpen(item) })
+        } else if (onMenu != null) {
+            IconButton(onClick = { onMenu(item) }) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "Actions for ${item.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } else if (showLocation) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Options for ${item.name}") }
@@ -703,29 +947,51 @@ private fun GridCell(
     selected: Boolean,
     onOpen: (BrowserItem) -> Unit,
     onLongPress: (BrowserItem) -> Unit,
+    onMenu: ((BrowserItem) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier
-            .padding(4.dp)
-            .background(
-                if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-                RoundedCornerShape(12.dp),
+    Box(modifier = modifier.padding(4.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                    RoundedCornerShape(12.dp),
+                )
+                .clip(RoundedCornerShape(12.dp))
+                .combinedClickable(onClick = { onOpen(item) }, onLongClick = { onLongPress(item) }, onLongClickLabel = "Select")
+                .padding(6.dp)
+                .semantics(mergeDescendants = true) { contentDescription = (if (item.isDirectory) "Folder " else "") + item.name },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            FileVisual(name = item.name, location = item.ref.rawValue(), mimeType = item.mimeType, isDirectory = item.isDirectory, size = 88.dp)
+            Text(
+                item.name,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp).width(96.dp),
             )
-            .combinedClickable(onClick = { onOpen(item) }, onLongClick = { onLongPress(item) })
-            .padding(6.dp)
-            .semantics(mergeDescendants = true) { contentDescription = (if (item.isDirectory) "Folder " else "") + item.name },
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        FileVisual(name = item.name, location = item.ref.rawValue(), mimeType = item.mimeType, isDirectory = item.isDirectory, size = 88.dp)
-        Text(
-            item.name,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 4.dp).width(96.dp),
-        )
+        }
+        if (onMenu != null) {
+            // Sits over the picture's corner on a soft disc so it reads on any thumbnail.
+            IconButton(onClick = { onMenu(item) }, modifier = Modifier.align(Alignment.TopEnd)) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Actions for ${item.name}",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -800,34 +1066,67 @@ private fun ActionBar(
 }
 
 @Composable
-private fun LabeledAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, onClick: () -> Unit, enabled: Boolean = true) {
-    TextButton(onClick = onClick, enabled = enabled) {
+private fun androidx.compose.foundation.layout.RowScope.BarAction(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp),
+        colors = if (danger) {
+            ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+        } else {
+            ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+        },
+        modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (icon != null) Icon(icon, contentDescription = null) else Box(Modifier.height(24.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall)
+            Icon(icon, contentDescription = null)
+            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
+/**
+ * Five evenly spaced actions, so nothing scrolls off the edge of the cover
+ * screen. The less common ones sit behind "More".
+ */
 @Composable
 private fun SelectionActions(
     s: BrowserUiState,
     onShare: () -> Unit,
-    onCut: () -> Unit,
+    onMove: () -> Unit,
     onCopy: () -> Unit,
     onRename: () -> Unit,
+    onZip: () -> Unit,
     onTrash: () -> Unit,
     onDetails: () -> Unit,
 ) {
     val single = s.selection.size == 1
     val anyFolder = s.selectedItems.any { it.isDirectory }
-    ActionBar(scrollable = true) {
-        LabeledAction("Share", Icons.Default.Share, onShare, enabled = !anyFolder)
-        LabeledAction("Move", null, onCut)
-        LabeledAction("Copy", null, onCopy)
-        LabeledAction("Rename", Icons.Default.Edit, onRename, enabled = single)
-        LabeledAction("Trash", Icons.Default.Delete, onTrash)
-        LabeledAction("Details", Icons.Default.Info, onDetails, enabled = single)
+    val canZip = s.mode == com.pocketsteward.app.storage.StorageAccessMode.DIRECT
+    var more by remember { mutableStateOf(false) }
+    ActionBar {
+        BarAction("Move to", BrowserIcons.MoveTo, onMove)
+        BarAction("Copy to", BrowserIcons.Copy, onCopy)
+        BarAction("Share", Icons.Default.Share, onShare, enabled = !anyFolder)
+        BarAction("Trash", Icons.Default.Delete, onTrash, danger = true)
+        BarAction("More", Icons.Default.MoreVert, { more = true })
+    }
+    if (more) {
+        val n = s.selection.size
+        ActionsSheet(
+            title = if (single) s.selectedItems.firstOrNull()?.name.orEmpty() else "$n items selected",
+            onDismiss = { more = false },
+        ) {
+            if (single) SheetRow("Rename", Icons.Default.Edit) { more = false; onRename() }
+            if (canZip) SheetRow(if (single) "Zip" else "Zip $n items into one file", BrowserIcons.Zip) { more = false; onZip() }
+            if (single) SheetRow("Details", Icons.Default.Info) { more = false; onDetails() }
+        }
     }
 }
 
@@ -927,8 +1226,303 @@ private fun ConfirmSheet(pending: PendingPlan, onRun: () -> Unit, onCancel: () -
     }
 }
 
+/** A bottom sheet of large, plainly labelled rows. Used for one item's actions and for "More". */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NameDialog(title: String, initial: String, confirm: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+private fun ActionsSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    header: (@Composable () -> Unit)? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp),
+        ) {
+            if (header != null) {
+                header()
+            } else {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SheetRow(
+    label: String,
+    icon: ImageVector,
+    detail: String? = null,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick, role = Role.Button)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 24.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = if (danger) tint else MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** One of the four big buttons across the top of an item's sheet. */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.QuickTile(label: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.weight(1f).heightIn(min = 72.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        ) {
+            val tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            Icon(icon, contentDescription = null, tint = tint)
+            Text(label, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private enum class ItemAction { OPEN, OPEN_WITH, UNZIP, SHARE, MOVE, COPY, RENAME, ZIP, PIN, SHOW_IN_FOLDER, SELECT, DETAILS, TRASH }
+
+/** Everything you can do with one file or folder, opened from the three dots on its row. */
+@Composable
+private fun ItemActionsSheet(
+    item: BrowserItem,
+    pinned: Boolean,
+    showLocation: Boolean,
+    canZip: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (ItemAction) -> Unit,
+) {
+    val zipFile = isZip(item)
+    ActionsSheet(
+        title = item.name,
+        onDismiss = onDismiss,
+        header = {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                FileVisual(name = item.name, location = item.ref.rawValue(), mimeType = item.mimeType, isDirectory = item.isDirectory, size = 48.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        itemDetail(item, showLocation),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QuickTile("Move to", BrowserIcons.MoveTo) { onAction(ItemAction.MOVE) }
+            QuickTile("Copy to", BrowserIcons.Copy) { onAction(ItemAction.COPY) }
+            QuickTile("Share", Icons.Default.Share, enabled = !item.isDirectory) { onAction(ItemAction.SHARE) }
+            QuickTile("Rename", Icons.Default.Edit) { onAction(ItemAction.RENAME) }
+        }
+        if (zipFile && canZip) {
+            SheetRow("Unpack here", BrowserIcons.Unzip, detail = "Makes a folder beside it with everything inside") { onAction(ItemAction.UNZIP) }
+        }
+        if (item.isDirectory) {
+            SheetRow("Open", Icons.AutoMirrored.Filled.ArrowForward) { onAction(ItemAction.OPEN) }
+            SheetRow(if (pinned) "Unpin from Files home" else "Pin to Files home", Icons.Default.Star) { onAction(ItemAction.PIN) }
+        } else {
+            if (zipFile) SheetRow("Open", Icons.AutoMirrored.Filled.ArrowForward) { onAction(ItemAction.OPEN) }
+            SheetRow("Open with…", Icons.AutoMirrored.Filled.ExitToApp, detail = "Pick which app opens it") { onAction(ItemAction.OPEN_WITH) }
+        }
+        if (canZip && !zipFile) SheetRow("Zip", BrowserIcons.Zip) { onAction(ItemAction.ZIP) }
+        if (showLocation) SheetRow("Show in folder", Icons.Default.Place) { onAction(ItemAction.SHOW_IN_FOLDER) }
+        SheetRow("Select", Icons.Default.Check, detail = "Then tap more to act on several at once") { onAction(ItemAction.SELECT) }
+        SheetRow("Details", Icons.Default.Info) { onAction(ItemAction.DETAILS) }
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        SheetRow("Move to Trash", Icons.Default.Delete, danger = true) { onAction(ItemAction.TRASH) }
+    }
+}
+
+/**
+ * The "Move to" / "Copy to" folder list. The confirm button is pinned to the
+ * bottom edge, under the thumb, and the list scrolls above it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DestinationSheet(
+    d: DestinationPicker,
+    s: BrowserUiState,
+    onOpen: (FileRef, String) -> Unit,
+    onCrumb: (Int) -> Unit,
+    onUp: () -> Boolean,
+    onConfirm: () -> Unit,
+    onConfirmNewFolder: (String) -> Unit,
+    onBrowseInstead: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var naming by remember { mutableStateOf(false) }
+    val verb = if (d.mode == ClipMode.MOVE) "Move" else "Copy"
+    val what = if (d.items.size == 1) d.items.single().name else "${d.items.size} items"
+    val here = d.crumbs.lastOrNull()?.name ?: d.folder.displayName()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        BackHandler(enabled = d.crumbs.size > 1) { onUp() }
+        Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f).navigationBarsPadding()) {
+            Text(
+                "$verb $what to…",
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 24.dp).semantics { heading() },
+            )
+            // Jump straight to a known place instead of walking there.
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                s.rootRef?.let { root ->
+                    item(key = "root") {
+                        AssistChip(
+                            onClick = { onOpen(root, if (s.mode == com.pocketsteward.app.storage.StorageAccessMode.SAF) "Granted folder" else "Internal storage") },
+                            label = { Text(if (s.mode == com.pocketsteward.app.storage.StorageAccessMode.SAF) "Granted folder" else "Internal storage") },
+                        )
+                    }
+                }
+                items(s.home?.volumes.orEmpty().filter { !it.readOnly }, key = { "v:" + it.ref.rawValue() }) { volume ->
+                    AssistChip(
+                        onClick = { onOpen(volume.ref, volume.label) },
+                        label = { Text(volume.label) },
+                        leadingIcon = { Icon(BrowserIcons.Drive, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                }
+                items(s.pinned, key = { "p:" + it.ref }) { pin ->
+                    AssistChip(
+                        onClick = { onOpen(com.pocketsteward.app.storage.parseFileRef(pin.ref), pin.name) },
+                        label = { Text(pin.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp)) },
+                        leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                }
+                items(s.home?.shortcuts.orEmpty(), key = { "s:" + it.first.rawValue() }) { (ref, label) ->
+                    AssistChip(onClick = { onOpen(ref, label) }, label = { Text(label) })
+                }
+            }
+            Crumbs(d.crumbs, onCrumb)
+            HorizontalDivider()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    d.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    d.error != null -> Centered(d.error)
+                    d.folders.isEmpty() -> Centered("No folders in here. You can ${verb.lowercase()} to this one, or make a new folder.")
+                    else -> LazyColumn(Modifier.fillMaxSize()) {
+                        items(d.folders, key = { it.key }) { folder ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(role = Role.Button) { onOpen(folder.ref, folder.name) }
+                                    .heightIn(min = 56.dp)
+                                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                FileVisual(name = folder.name, location = null, isDirectory = true, size = 36.dp)
+                                Text(
+                                    folder.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { naming = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(BrowserIcons.NewFolder, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text("New folder", modifier = Modifier.padding(start = 8.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onBrowseInstead, modifier = Modifier.heightIn(min = 48.dp)) { Text("Browse instead") }
+            }
+            Button(
+                onClick = onConfirm,
+                enabled = !d.loading && d.error == null,
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 56.dp),
+            ) {
+                Text("$verb to $here", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+    if (naming) {
+        NameDialog(
+            title = "New folder in $here",
+            initial = "",
+            confirm = "$verb into it",
+            onConfirm = { name ->
+                naming = false
+                onConfirmNewFolder(name)
+            },
+            onDismiss = { naming = false },
+        )
+    }
+}
+
+@Composable
+private fun NameDialog(
+    title: String,
+    initial: String,
+    confirm: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+    suffix: String? = null,
+) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -938,6 +1532,7 @@ private fun NameDialog(title: String, initial: String, confirm: String, onConfir
                 value = text,
                 onValueChange = { text = it },
                 singleLine = true,
+                suffix = suffix?.let { { Text(it) } },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) onConfirm(text) }),
             )
@@ -948,7 +1543,7 @@ private fun NameDialog(title: String, initial: String, confirm: String, onConfir
 }
 
 @Composable
-private fun DetailsDialog(item: BrowserItem, onDismiss: () -> Unit) {
+private fun DetailsDialog(item: BrowserItem, folderSize: FolderSize?, onDismiss: () -> Unit) {
     val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -957,7 +1552,25 @@ private fun DetailsDialog(item: BrowserItem, onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 DetailLine("Type", if (item.isDirectory) "Folder" else FileKind.of(item.name, item.mimeType).spokenName)
                 if (!item.isDirectory) DetailLine("Size", "${formatBytes(item.sizeBytes)} (${"%,d".format(item.sizeBytes)} bytes)")
-                item.childCount?.let { DetailLine("Contains", "$it items") }
+                if (item.isDirectory) {
+                    DetailLine(
+                        "Size",
+                        when {
+                            folderSize == null -> "Adding it up…"
+                            !folderSize.done -> "${formatBytes(folderSize.bytes)} so far, still adding…"
+                            folderSize.capped -> "More than ${formatBytes(folderSize.bytes)} (stopped counting at ${"%,d".format(folderSize.files + folderSize.folders)} items)"
+                            else -> formatBytes(folderSize.bytes)
+                        },
+                    )
+                    if (folderSize != null && (folderSize.files > 0 || folderSize.folders > 0)) {
+                        DetailLine(
+                            if (folderSize.done) "Inside, all levels" else "Inside so far",
+                            "${"%,d".format(folderSize.files)} ${if (folderSize.files == 1) "file" else "files"}, " +
+                                "${"%,d".format(folderSize.folders)} ${if (folderSize.folders == 1) "folder" else "folders"}",
+                        )
+                    }
+                }
+                item.childCount?.let { DetailLine("Directly inside", if (it == 1) "1 item" else "$it items") }
                 item.modifiedAt?.let { DetailLine("Modified", fmt.format(Date(it))) }
                 DetailLine("Location", (item.ref as? FileRef.Direct)?.absolutePath ?: item.ref.rawValue())
             }
@@ -976,8 +1589,19 @@ private fun DetailLine(label: String, value: String) {
 
 // ---- Intents ----------------------------------------------------------------
 
-private fun openItem(context: Context, item: BrowserItem) {
-    openDirectFile(context, item.ref.rawValue(), item.name, com.pocketsteward.app.browser.BrowserLogic.extensionOf(item.name))
+/**
+ * A tap opens the file straight in the app Android has for it, with leave to
+ * save changes back. [chooser] is "Open with": it always shows the list of apps.
+ */
+private fun openItem(context: Context, item: BrowserItem, chooser: Boolean = false) {
+    openDirectFile(
+        context,
+        item.ref.rawValue(),
+        item.name,
+        BrowserLogic.extensionOf(item.name),
+        chooser = chooser,
+        allowEdit = true,
+    )
 }
 
 /** A content URI another app can read: a FileProvider URI for plain paths, the document URI for granted folders. */

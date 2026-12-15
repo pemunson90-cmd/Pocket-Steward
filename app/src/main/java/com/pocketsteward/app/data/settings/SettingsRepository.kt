@@ -82,11 +82,23 @@ data class UiSettings(
     val thumbnailsEnabled: Boolean = true,
 )
 
+/** How the Files tab was last left: sort order, list or grid, hidden files. */
+data class BrowserViewSettings(
+    val sortKey: String = "NAME",
+    val sortDescending: Boolean = false,
+    val grid: Boolean = false,
+    val showHidden: Boolean = false,
+)
+
+/** A folder pinned to the Files home. [ref] is the folder's raw reference. */
+data class PinnedFolder(val ref: String, val name: String)
+
 class SettingsRepository(private val context: Context) {
 
     private companion object {
         const val MAX_SAVED_WORKFLOWS = 12
         const val MAX_SAVED_SEARCHES = 20
+        const val MAX_PINNED_FOLDERS = 24
     }
 
     /** One DataStore snapshot; no access grants, scan checkpoints, keys or pending tasks. */
@@ -149,6 +161,11 @@ class SettingsRepository(private val context: Context) {
          * migrations; a preference list still needs no schema change at all. Same serialised-list shape as [PROJECT_KEYWORDS].
          */
         val RECENT_FOLDERS = stringPreferencesKey("recent_folders")
+        val BROWSER_SORT_KEY = stringPreferencesKey("browser_sort_key")
+        val BROWSER_SORT_DESCENDING = booleanPreferencesKey("browser_sort_descending")
+        val BROWSER_GRID = booleanPreferencesKey("browser_grid")
+        val BROWSER_SHOW_HIDDEN = booleanPreferencesKey("browser_show_hidden")
+        val BROWSER_PINNED_FOLDERS = stringPreferencesKey("browser_pinned_folders")
     }
 
     /**
@@ -492,6 +509,51 @@ class SettingsRepository(private val context: Context) {
             val updated = RecentFolders.add(RecentFolders.decode(prefs[Keys.RECENT_FOLDERS]), path)
             prefs[Keys.RECENT_FOLDERS] = RecentFolders.encode(updated)
         }
+    }
+
+    val browserViewSettings: Flow<BrowserViewSettings> = context.dataStore.data.map { prefs ->
+        BrowserViewSettings(
+            sortKey = prefs[Keys.BROWSER_SORT_KEY] ?: "NAME",
+            sortDescending = prefs[Keys.BROWSER_SORT_DESCENDING] ?: false,
+            grid = prefs[Keys.BROWSER_GRID] ?: false,
+            showHidden = prefs[Keys.BROWSER_SHOW_HIDDEN] ?: false,
+        )
+    }
+
+    suspend fun setBrowserViewSettings(value: BrowserViewSettings) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BROWSER_SORT_KEY] = value.sortKey
+            prefs[Keys.BROWSER_SORT_DESCENDING] = value.sortDescending
+            prefs[Keys.BROWSER_GRID] = value.grid
+            prefs[Keys.BROWSER_SHOW_HIDDEN] = value.showHidden
+        }
+    }
+
+    /** Folders pinned to the Files home, in the order they were pinned. */
+    val pinnedFolders: Flow<List<PinnedFolder>> = context.dataStore.data.map { prefs ->
+        decodePinnedFolders(prefs[Keys.BROWSER_PINNED_FOLDERS])
+    }
+
+    suspend fun setPinnedFolders(values: List<PinnedFolder>) {
+        context.dataStore.edit { prefs ->
+            val array = org.json.JSONArray()
+            values.distinctBy { it.ref.trimEnd('/') }.take(MAX_PINNED_FOLDERS).forEach { pin ->
+                array.put(org.json.JSONObject().put("ref", pin.ref).put("name", pin.name))
+            }
+            prefs[Keys.BROWSER_PINNED_FOLDERS] = array.toString()
+        }
+    }
+
+    private fun decodePinnedFolders(raw: String?): List<PinnedFolder> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = org.json.JSONArray(raw)
+            (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                val ref = o.optString("ref")
+                if (ref.isBlank()) null else PinnedFolder(ref, o.optString("name").ifBlank { ref.trimEnd('/').substringAfterLast('/') })
+            }
+        }.getOrDefault(emptyList())
     }
 
     val uiSettings: Flow<UiSettings> = context.dataStore.data.map { prefs ->

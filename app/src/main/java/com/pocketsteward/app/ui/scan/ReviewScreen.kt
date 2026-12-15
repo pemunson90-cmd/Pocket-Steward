@@ -1072,11 +1072,21 @@ private fun highlightedSearchSnippet(raw: String): AnnotatedString {
     }
 }
 
+/**
+ * Opens a file in another app.
+ *
+ * [chooser] true always shows Android's "Open with" list. False hands the
+ * file straight to the app that handles its type (Android still asks when
+ * more than one app does and no default is set). [allowEdit] also lets the
+ * receiving app save changes back to the same file.
+ */
 internal fun openDirectFile(
     context: Context,
     path: String,
     displayName: String,
     extension: String,
+    chooser: Boolean = true,
+    allowEdit: Boolean = false,
 ) {
     val uri = if (path.startsWith("content://")) {
         Uri.parse(path)
@@ -1102,16 +1112,35 @@ internal fun openDirectFile(
         }
     }
 
-    val opened = runCatching {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, ContentSearchPresentation.mimeType(extension))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, "Open $displayName"))
-    }.isSuccess
+    val type = openMimeType(extension)
+    fun viewIntent(mime: String) = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // An installer never needs to write the package it installs.
+        if (allowEdit && mime != APK_MIME) addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    }
+
+    val opened = if (chooser) {
+        runCatching { context.startActivity(Intent.createChooser(viewIntent(type), "Open $displayName")) }.isSuccess
+    } else {
+        // Straight to the app for this kind of file. When nothing claims the
+        // exact type, fall back to the full "Open with" list rather than fail.
+        runCatching { context.startActivity(viewIntent(type)) }.isSuccess ||
+            runCatching { context.startActivity(Intent.createChooser(viewIntent("*/*"), "Open $displayName")) }.isSuccess
+    }
     if (!opened) {
         Toast.makeText(context, "No installed app could open this file.", Toast.LENGTH_SHORT).show()
     }
+}
+
+private const val APK_MIME = "application/vnd.android.package-archive"
+
+/** The type Android should match apps against: the system's own table first, then the app's short list. */
+internal fun openMimeType(extension: String): String {
+    val ext = extension.trim().lowercase()
+    if (ext == "apk") return APK_MIME
+    return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        ?: ContentSearchPresentation.mimeType(ext)
 }
 
 private fun openIndexedFile(

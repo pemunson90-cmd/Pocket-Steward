@@ -13,6 +13,8 @@ import com.pocketsteward.app.content.ask.AskRetrieval
 import com.pocketsteward.app.content.index.ContentSearchDatabase
 import com.pocketsteward.app.data.db.FileRecord
 import com.pocketsteward.app.data.db.TaskRunStatus
+import com.pocketsteward.app.data.settings.BrowserViewSettings
+import com.pocketsteward.app.data.settings.PinnedFolder
 import com.pocketsteward.app.data.settings.StorageAccessState
 import com.pocketsteward.app.di.AppContainer
 import com.pocketsteward.app.executor.CompositeFileIndex
@@ -24,8 +26,13 @@ import com.pocketsteward.app.plan.ReviewedSources
 import com.pocketsteward.app.plan.SourcePrecondition
 import com.pocketsteward.app.plan.PlannedOperation
 import com.pocketsteward.app.plan.RejectedOperation
+import com.pocketsteward.app.browser.SortKey
+import com.pocketsteward.app.browser.ZipWork
+import com.pocketsteward.app.storage.DirectVolumes
+import com.pocketsteward.app.storage.FileEntry
 import com.pocketsteward.app.storage.FileRef
 import com.pocketsteward.app.storage.StorageAccessMode
+import com.pocketsteward.app.storage.child
 import com.pocketsteward.app.storage.StorageGateway
 import com.pocketsteward.app.storage.knownParentOrNull
 import com.pocketsteward.app.storage.parseFileRef
@@ -34,6 +41,8 @@ import com.pocketsteward.app.ui.components.FileKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,8 +70,20 @@ sealed interface BrowserLocation {
     data object Home : BrowserLocation
     data class Folder(val ref: FileRef) : BrowserLocation
     data class Category(val category: BrowserCategory) : BrowserLocation
-    data class Search(val query: String) : BrowserLocation
+    /**
+     * [within] set means "search this folder and everything under it", walked
+     * live. Null searches the whole library. [limit] grows by one page each
+     * time the person asks for more results.
+     */
+    data class Search(
+        val query: String,
+        val within: FileRef? = null,
+        val withinName: String? = null,
+        val limit: Int = SEARCH_PAGE,
+    ) : BrowserLocation
 }
+
+const val SEARCH_PAGE = 300
 
 data class Crumb(val ref: FileRef, val name: String)
 
@@ -76,6 +97,42 @@ data class HomeData(
     val libraryReady: Boolean,
     /** Standard folders that exist on this phone, as (folder, label). */
     val shortcuts: List<Pair<FileRef, String>> = emptyList(),
+    /** SD cards and USB drives plugged in right now. Internal storage is not in this list. */
+    val volumes: List<VolumeInfo> = emptyList(),
+)
+
+/** One extra drive on the Files home. */
+data class VolumeInfo(
+    val ref: FileRef,
+    val label: String,
+    val totalBytes: Long?,
+    val freeBytes: Long?,
+    val readOnly: Boolean,
+)
+
+/**
+ * The "Move to" / "Copy to" folder list. It browses on its own, so the screen
+ * behind it stays where it was.
+ */
+data class DestinationPicker(
+    val mode: ClipMode,
+    val items: List<BrowserItem>,
+    val folder: FileRef,
+    val crumbs: List<Crumb>,
+    val folders: List<BrowserItem> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+/** Running total for the folder shown in Details. */
+data class FolderSize(
+    val key: String,
+    val bytes: Long,
+    val files: Int,
+    val folders: Int,
+    val done: Boolean,
+    /** Stopped counting at the safety limit; the real total is larger. */
+    val capped: Boolean = false,
 )
 
 /** A change waiting on the confirmation sheet. Nothing has touched storage yet. */
@@ -93,6 +150,8 @@ data class PendingPlan(
      * edit made while the sheet was open would pass as unchanged.
      */
     internal val reviewedSources: Map<String, SourcePrecondition> = emptyMap(),
+    /** Private scratch folder a zip or unpack was prepared in; cleared once the plan is finished or dropped. */
+    internal val staging: File? = null,
 )
 
 data class TaskOutcome(val taskRunId: Long, val message: String, val canUndo: Boolean)
@@ -120,10 +179,16 @@ data class BrowserUiState(
     val home: HomeData? = null,
     val rootRef: FileRef? = null,
     val mode: StorageAccessMode? = null,
+    val pinned: List<PinnedFolder> = emptyList(),
+    val destination: DestinationPicker? = null,
+    val folderSize: FolderSize? = null,
+    /** More search results exist past the ones shown. */
+    val moreResults: Boolean = false,
 ) {
     val selectedItems: List<BrowserItem> get() = items.filter { it.key in selection }
     val inSelection: Boolean get() = selection.isNotEmpty()
     val currentFolder: FileRef? get() = (location as? BrowserLocation.Folder)?.ref
+    fun isPinned(ref: FileRef): Boolean = pinned.any { it.ref.trimEnd('/') == ref.rawValue().trimEnd('/') }
 }
 
 /**
@@ -164,13 +229,55 @@ class BrowserViewModel(
             return
         }
         val root = withContext(Dispatchers.IO) { runCatching { container.library.root(access) }.getOrNull() }
-        _state.update { it.copy(ready = true, rootRef = root, mode = mode) }
+        val view = runCatching { container.settingsRepository.browserViewSettings.first() }.getOrDefault(BrowserViewSettings())
+        _state.update {
+            it.copy(
+                ready = true,
+                rootRef = root,
+                mode = mode,
+                sort = BrowserSort(SortKey.entries.firstOrNull { k -> k.name == view.sortKey } ?: SortKey.NAME, view.sortDescending),
+                grid = view.grid,
+                showHidden = view.showHidden,
+            )
+        }
+        viewModelScope.launch {
+            container.settingsRepository.pinnedFolders.collect { pins -> _state.update { it.copy(pinned = pins) } }
+        }
+        withContext(Dispatchers.IO) { ZipWork.sweepStale(container.appContextForUi) }
         loadHome()
+    }
+
+    /** The view (sort, list or grid, hidden files) is remembered the moment it changes. */
+    private fun persistView() {
+        val s = _state.value
+        viewModelScope.launch {
+            runCatching {
+                container.settingsRepository.setBrowserViewSettings(
+                    BrowserViewSettings(s.sort.key.name, s.sort.descending, s.grid, s.showHidden),
+                )
+            }
+        }
     }
 
     private val gateway: StorageGateway get() = container.gatewayFor(access.mode ?: StorageAccessMode.DIRECT)
 
     private val libraryKey: String? get() = _state.value.rootRef?.rawValue()
+
+    /** Mounted drives, refreshed whenever the Files home loads. Internal storage is first. */
+    @Volatile
+    private var volumes: List<DirectVolumes.Volume> = emptyList()
+
+    /**
+     * The top of whichever drive [raw] is on. The app's own Trash sits under
+     * each drive's top folder, so "is this the Trash" has to be asked per drive.
+     */
+    private fun rootKeyFor(raw: String): String? {
+        if (access.mode != StorageAccessMode.DIRECT) return libraryKey
+        val path = raw.trimEnd('/')
+        return volumes.firstOrNull { !it.primary && (path == it.root || path.startsWith(it.root + "/")) }?.root ?: libraryKey
+    }
+
+    private fun sameDrive(a: String, b: String): Boolean = rootKeyFor(a) == rootKeyFor(b)
 
     // ---- Navigation --------------------------------------------------------
 
@@ -193,6 +300,35 @@ class BrowserViewModel(
         navigate(BrowserLocation.Folder(root), listOf(Crumb(root, rootName())), push = true)
     }
 
+    /** Opens the top of an SD card or USB drive. */
+    fun openVolume(volume: VolumeInfo) =
+        navigate(BrowserLocation.Folder(volume.ref), listOf(Crumb(volume.ref, volume.label)), push = true)
+
+    fun openPinned(pin: PinnedFolder) {
+        val ref = parseFileRef(pin.ref)
+        viewModelScope.launch {
+            val there = withContext(Dispatchers.IO) { runCatching { gateway.exists(ref) && gateway.stat(ref).isDirectory }.getOrDefault(false) }
+            if (there) {
+                navigate(BrowserLocation.Folder(ref), crumbsFor(ref, pin.name), push = true)
+            } else {
+                _state.update { it.copy(message = "${pin.name} isn't there right now. If it's on a drive, plug the drive in; otherwise unpin it from its menu.") }
+            }
+        }
+    }
+
+    fun togglePin(ref: FileRef, name: String) {
+        val current = _state.value.pinned
+        val key = ref.rawValue().trimEnd('/')
+        val pinnedAlready = current.any { it.ref.trimEnd('/') == key }
+        val updated = if (pinnedAlready) current.filter { it.ref.trimEnd('/') != key } else current + PinnedFolder(ref.rawValue(), name)
+        viewModelScope.launch {
+            runCatching { container.settingsRepository.setPinnedFolders(updated) }
+            _state.update { it.copy(message = if (pinnedAlready) "Unpinned $name." else "Pinned $name to the Files home.") }
+        }
+    }
+
+    fun unpin(pin: PinnedFolder) = togglePin(parseFileRef(pin.ref), pin.name)
+
     /** Opens the folder an item from a category or search sits in. */
     fun showInFolder(item: BrowserItem) {
         val parent = item.parentRef ?: item.ref.knownParentOrNull() ?: return
@@ -207,10 +343,19 @@ class BrowserViewModel(
 
     fun openCategory(category: BrowserCategory) = navigate(BrowserLocation.Category(category), emptyList(), push = true)
 
-    fun search(query: String) {
+    /** [within] null searches everything; a folder searches that folder and all folders under it. */
+    fun search(query: String, within: FileRef? = null, withinName: String? = null) {
         val q = query.trim()
         if (q.isEmpty()) return
-        navigate(BrowserLocation.Search(q), emptyList(), push = _state.value.location !is BrowserLocation.Search)
+        navigate(BrowserLocation.Search(q, within, withinName), emptyList(), push = _state.value.location !is BrowserLocation.Search)
+    }
+
+    /** Another page of results for the search on screen. */
+    fun showMoreResults() {
+        val loc = _state.value.location as? BrowserLocation.Search ?: return
+        val more = loc.copy(limit = loc.limit + SEARCH_PAGE)
+        _state.update { it.copy(location = more) }
+        reload()
     }
 
     /** True when back was handled here; false means leave the tab. */
@@ -240,7 +385,7 @@ class BrowserViewModel(
         if (push && s.location != location) history.addLast(s.location to s.crumbs)
         if (history.size > 50) history.removeFirst()
         _state.update {
-            it.copy(location = location, crumbs = crumbs, selection = emptySet(), items = emptyList(), contentHits = emptyList(), message = null)
+            it.copy(location = location, crumbs = crumbs, selection = emptySet(), items = emptyList(), contentHits = emptyList(), message = null, moreResults = false)
         }
         reload()
     }
@@ -252,7 +397,7 @@ class BrowserViewModel(
                 BrowserLocation.Home -> loadHome()
                 is BrowserLocation.Folder -> loadFolder(loc.ref)
                 is BrowserLocation.Category -> loadCategory(loc.category)
-                is BrowserLocation.Search -> loadSearch(loc.query)
+                is BrowserLocation.Search -> loadSearch(loc)
             }
         }
     }
@@ -262,11 +407,19 @@ class BrowserViewModel(
 
     /** Breadcrumbs from the storage root, for plain paths; granted-folder URIs can only show root and target. */
     private fun crumbsFor(ref: FileRef, name: String): List<Crumb> {
-        val root = _state.value.rootRef ?: return listOf(Crumb(ref, name))
-        val rootPath = (root as? FileRef.Direct)?.absolutePath?.trimEnd('/')
+        val primary = _state.value.rootRef ?: return listOf(Crumb(ref, name))
         val path = (ref as? FileRef.Direct)?.absolutePath?.trimEnd('/')
+        // A folder on an SD card or USB drive starts its trail at that drive.
+        val volume = if (access.mode == StorageAccessMode.DIRECT && path != null) {
+            volumes.firstOrNull { !it.primary && (path == it.root || path.startsWith(it.root + "/")) }
+        } else {
+            null
+        }
+        val root: FileRef = volume?.let { FileRef.Direct(it.root) } ?: primary
+        val rootLabel = volume?.label ?: rootName()
+        val rootPath = (root as? FileRef.Direct)?.absolutePath?.trimEnd('/')
         if (rootPath != null && path != null && (path == rootPath || path.startsWith("$rootPath/"))) {
-            val crumbs = mutableListOf(Crumb(root, rootName()))
+            val crumbs = mutableListOf(Crumb(root, rootLabel))
             var acc = rootPath
             path.removePrefix(rootPath).split('/').filter { it.isNotEmpty() }.forEach { seg ->
                 acc = "$acc/$seg"
@@ -304,7 +457,17 @@ class BrowserViewModel(
                     .filter { (dir, _) -> File("$base/$dir").isDirectory }
                     .map { (dir, label) -> FileRef.Direct("$base/$dir") to label }
             }.orEmpty()
+            val drives = if (access.mode == StorageAccessMode.DIRECT) {
+                volumes = DirectVolumes.mounted(container.appContextForUi)
+                volumes.filter { !it.primary }.map { v ->
+                    val fs = runCatching { StatFs(v.root).let { fs -> fs.totalBytes to fs.availableBytes } }.getOrNull()
+                    VolumeInfo(FileRef.Direct(v.root), v.label, fs?.first, fs?.second, v.readOnly)
+                }
+            } else {
+                emptyList()
+            }
             HomeData(
+                volumes = drives,
                 shortcuts = shortcuts,
                 totalBytes = space?.first,
                 freeBytes = space?.second,
@@ -371,14 +534,26 @@ class BrowserViewModel(
         }
     }
 
-    private suspend fun loadSearch(query: String) {
-        val key = libraryKey ?: return
+    private suspend fun loadSearch(loc: BrowserLocation.Search) {
+        val query = loc.query
         _state.update { it.copy(loading = true) }
-        val names = withContext(Dispatchers.IO) {
-            val escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            container.database.fileRecordDao().librarySearchByName(key, "%$escaped%", 300)
+        val withinPath = loc.within?.rawValue()?.trimEnd('/')
+        var capped = false
+        val found: List<BrowserItem> = if (loc.within != null) {
+            // "Search here" walks the folder as it is right now, so it also
+            // finds files the background library hasn't caught up with.
+            val walk = withContext(Dispatchers.IO) { searchFolder(loc.within, query, loc.limit + 1) }
+            capped = walk.second
+            walk.first
+        } else {
+            val key = libraryKey ?: return
+            withContext(Dispatchers.IO) {
+                val escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                container.database.fileRecordDao().librarySearchByName(key, "%$escaped%", loc.limit + 1)
+            }.map { it.toItem() }
         }
-        raw = names.map { it.toItem() }
+        val more = found.size > loc.limit
+        raw = found.take(loc.limit)
         publishItems(keepLibraryOrder = true)
         // Inside documents, from the content index, when it has anything.
         val hits = withContext(Dispatchers.IO) {
@@ -387,22 +562,79 @@ class BrowserViewModel(
                 val match = AskRetrieval.ftsQuery(keywords) ?: return@runCatching emptyList()
                 val dao = ContentSearchDatabase.getInstance(container.appContextForUi).contentIndexDao()
                 val rows = container.verifyAskCandidates(dao.askCandidateRows(match, 300))
-                AskRetrieval.rank(rows, keywords, maxPassages = 30, perFile = 1, excerptChars = 180).map { p ->
-                    val ref = parseFileRef(p.stableRef)
-                    ContentHit(
-                        item = BrowserItem(ref, p.displayName, false, 0, null, null, false, p.parentRef?.let(::parseFileRef)),
-                        snippet = p.excerpt,
-                        page = p.pageNumber,
-                    )
-                }
+                AskRetrieval.rank(rows, keywords, maxPassages = 30, perFile = 1, excerptChars = 180)
+                    .filter { p -> withinPath == null || p.stableRef.startsWith("$withinPath/") }
+                    .map { p ->
+                        val ref = parseFileRef(p.stableRef)
+                        ContentHit(
+                            item = BrowserItem(ref, p.displayName, false, 0, null, null, false, p.parentRef?.let(::parseFileRef)),
+                            snippet = p.excerpt,
+                            page = p.pageNumber,
+                        )
+                    }
             }.getOrDefault(emptyList())
         }
+        val where = loc.withinName?.let { " in $it" }.orEmpty()
         _state.update {
             it.copy(
                 contentHits = hits,
-                message = if (names.isEmpty() && hits.isEmpty()) "Nothing named or containing “$query”. ${libraryEmptyMessage()}" else null,
+                moreResults = more,
+                message = when {
+                    found.isEmpty() && hits.isEmpty() && loc.within != null -> "Nothing named or containing “$query”$where."
+                    found.isEmpty() && hits.isEmpty() -> "Nothing named or containing “$query”. ${libraryEmptyMessage()}"
+                    capped -> "This folder is very large, so the search stopped early. Search a folder further in for the rest."
+                    else -> null
+                },
             )
         }
+    }
+
+    /**
+     * Names under [folder] containing [query], walked breadth first so the
+     * nearest matches come first. Stops at [max] matches or after
+     * [MAX_SEARCH_VISITS] entries; the second value says the visit limit was hit.
+     */
+    private suspend fun searchFolder(folder: FileRef, query: String, max: Int): Pair<List<BrowserItem>, Boolean> {
+        val needle = query.lowercase()
+        val g = gateway
+        val out = mutableListOf<BrowserItem>()
+        val queue = ArrayDeque<FileRef>()
+        queue.addLast(folder)
+        var visited = 0
+        var capped = false
+        val trashKey = rootKeyFor(folder.rawValue())
+        val showHidden = _state.value.showHidden
+        while (queue.isNotEmpty() && out.size < max) {
+            currentCoroutineContext().ensureActive()
+            val dir = queue.removeFirst()
+            val children = runCatching { g.listChildren(dir) }.getOrNull() ?: continue
+            for (c in children) {
+                if (++visited > MAX_SEARCH_VISITS) {
+                    capped = true
+                    break
+                }
+                // Hidden things stay out unless "Show hidden" is on, same as the folder list.
+                if (!showHidden && c.displayName.startsWith(".")) continue
+                if (c.displayName.lowercase().contains(needle)) {
+                    val meta = runCatching { g.stat(c.ref) }.getOrNull()
+                    out += BrowserItem(
+                        ref = c.ref,
+                        name = c.displayName,
+                        isDirectory = c.isDirectory,
+                        sizeBytes = meta?.sizeBytes ?: 0L,
+                        modifiedAt = meta?.modifiedAtEpochMs,
+                        mimeType = meta?.mimeType,
+                        isHidden = meta?.isHidden ?: c.displayName.startsWith("."),
+                        parentRef = dir,
+                    )
+                    if (out.size >= max) break
+                }
+                // The app's own Trash is not somewhere to go looking.
+                if (c.isDirectory && !BrowserLogic.isInsideTrash(c.ref.rawValue(), trashKey)) queue.addLast(c.ref)
+            }
+            if (capped) break
+        }
+        return out to capped
     }
 
     private suspend fun libraryEmptyMessage(): String {
@@ -435,14 +667,19 @@ class BrowserViewModel(
     fun setSort(sort: BrowserSort) {
         _state.update { it.copy(sort = sort) }
         publishItems()
+        persistView()
     }
 
     fun toggleHidden() {
         _state.update { it.copy(showHidden = !it.showHidden) }
         publishItems()
+        persistView()
     }
 
-    fun toggleGrid() = _state.update { it.copy(grid = !it.grid) }
+    fun toggleGrid() {
+        _state.update { it.copy(grid = !it.grid) }
+        persistView()
+    }
 
     // ---- Selection and clipboard ------------------------------------------
 
@@ -472,36 +709,339 @@ class BrowserViewModel(
         val s = _state.value
         val clip = s.clipboard ?: return
         val dest = s.currentFolder ?: return
-        if (BrowserLogic.isInsideTrash(dest.rawValue(), libraryKey)) {
+        transfer(clip, dest, newFolder = null, consumesClipboard = true)
+    }
+
+    /**
+     * Moves or copies [clip] into [dest], or into a folder named [newFolder]
+     * created inside it as the first step of the same plan.
+     */
+    private fun transfer(clip: Clipboard, dest: FileRef, newFolder: String?, consumesClipboard: Boolean) {
+        if (BrowserLogic.isInsideTrash(dest.rawValue(), rootKeyFor(dest.rawValue()))) {
             _state.update { it.copy(message = "That's Pocket Steward's Trash. Use Trash on the files instead, so they can be restored.") }
             return
         }
-        propose(consumesClipboard = true) {
-            val destListing = gateway.listChildren(dest)
+        if (newFolder != null) {
+            BrowserLogic.validName(newFolder)?.let { problem ->
+                _state.update { it.copy(message = problem) }
+                return
+            }
+        }
+        propose(consumesClipboard = consumesClipboard) {
+            val parentListing = gateway.listChildren(dest)
+            val folderName = newFolder?.trim()?.let { wanted ->
+                // An existing folder of that name is simply used; a file of that name is stepped around.
+                val same = parentListing.firstOrNull { it.displayName.equals(wanted, ignoreCase = true) }
+                when {
+                    same == null -> wanted
+                    same.isDirectory -> null
+                    else -> BrowserLogic.uniqueName(wanted, parentListing.map { it.displayName }.toSet())
+                }
+            }
+            val existingFolder = newFolder?.trim()?.let { wanted ->
+                parentListing.firstOrNull { it.isDirectory && it.displayName.equals(wanted, ignoreCase = true) }
+            }
+            val target = when {
+                folderName != null -> dest.child(folderName)
+                existingFolder != null -> existingFolder.ref
+                else -> dest
+            }
+            val targetListing: List<FileEntry> = when {
+                folderName != null -> emptyList()
+                existingFolder != null -> gateway.listChildren(existingFolder.ref)
+                else -> parentListing
+            }
+            val skipped = mutableListOf<String>()
+            // A folder can only change drives as a copy: moving it would need the
+            // old one removed file by file, and this app never deletes.
+            val items = clip.items.filter { item ->
+                val crossDrive = clip.mode == ClipMode.MOVE && item.isDirectory && !sameDrive(item.key, target.rawValue())
+                if (crossDrive) skipped += "${item.name} is a folder on another drive. Use Copy to for it; folders move only within one drive."
+                !crossDrive
+            }
+            val effective = clip.copy(items = items)
             val walked = mutableMapOf<String, WalkedFolder>()
-            val walkedDirs = mutableListOf<Pair<FileRef, List<com.pocketsteward.app.storage.FileEntry>>>()
+            val walkedDirs = mutableListOf<Pair<FileRef, List<FileEntry>>>()
             if (clip.mode == ClipMode.COPY) {
-                clip.items.filter { it.isDirectory }.forEach { folder ->
+                items.filter { it.isDirectory }.forEach { folder ->
                     walk(folder.ref, folder.name, walkedDirs, budget = intArrayOf(MAX_COPY_FILES))?.let { walked[folder.key] = it }
                 }
             }
-            val result = BrowserLogic.paste(clip, dest, destListing.map { it.displayName }.toSet(), walked)
-            val sourceDirs = clip.items.mapNotNull { it.parentRef }.distinctBy { it.rawValue() }
-            val listings = (listOf(dest to destListing) +
-                sourceDirs.filter { it.rawValue() != dest.rawValue() }.map { it to gateway.listChildren(it) } +
-                walkedDirs)
+            val result = BrowserLogic.paste(effective, target, targetListing.map { it.displayName }.toSet(), walked)
+            val operations = if (folderName != null && result.operations.isNotEmpty()) {
+                listOf<PlannedOperation>(BrowserLogic.newFolder(dest, folderName)) + result.operations
+            } else {
+                result.operations
+            }
+            val sourceDirs = items.mapNotNull { it.parentRef }.distinctBy { it.rawValue() }
+            val known = mutableListOf<Pair<FileRef, List<FileEntry>>>(dest to parentListing)
+            if (existingFolder != null) known += existingFolder.ref to targetListing
+            val listings = known +
+                sourceDirs.filter { src -> known.none { it.first.rawValue().trimEnd('/') == src.rawValue().trimEnd('/') } }.map { it to gateway.listChildren(it) } +
+                walkedDirs
             val verb = if (clip.mode == ClipMode.MOVE) "Move" else "Copy"
             Proposal(
-                goal = "$verb ${plural(clip.items.size, "item")} to ${dest.displayName()}",
-                operations = result.operations,
+                goal = "$verb ${plural(items.size, "item")} to ${target.displayName()}",
+                operations = operations,
                 index = indexOf(listings),
-                notes = result.skipped + if (walked.values.any { it.fileCount >= MAX_COPY_FILES }) {
+                notes = skipped + result.skipped + if (walked.values.any { it.fileCount >= MAX_COPY_FILES }) {
                     listOf("Folder copies stop at ${"%,d".format(MAX_COPY_FILES)} files; the rest weren't included.")
                 } else {
                     emptyList()
                 },
             )
         }
+    }
+
+    // ---- Move to / Copy to -------------------------------------------------
+
+    /** Opens the folder list for [items], starting where the person already is. */
+    fun chooseDestination(mode: ClipMode, items: List<BrowserItem>) {
+        val usable = allowed(items, moving = mode == ClipMode.MOVE) ?: return
+        if (usable.isEmpty()) return
+        val s = _state.value
+        val start = s.currentFolder ?: usable.first().parentRef ?: s.rootRef ?: return
+        val crumbs = if (s.currentFolder != null && s.crumbs.isNotEmpty()) s.crumbs else crumbsFor(start, start.displayName())
+        _state.update { it.copy(destination = DestinationPicker(mode, usable, start, crumbs, loading = true)) }
+        loadDestination()
+    }
+
+    fun destinationOpen(ref: FileRef, name: String) {
+        val d = _state.value.destination ?: return
+        _state.update { it.copy(destination = d.copy(folder = ref, crumbs = crumbsFor(ref, name), folders = emptyList(), loading = true, error = null)) }
+        loadDestination()
+    }
+
+    fun destinationCrumb(index: Int) {
+        val d = _state.value.destination ?: return
+        val crumb = d.crumbs.getOrNull(index) ?: return
+        _state.update { it.copy(destination = d.copy(folder = crumb.ref, crumbs = d.crumbs.take(index + 1), folders = emptyList(), loading = true, error = null)) }
+        loadDestination()
+    }
+
+    /** One level up in the folder list; false when already at the top. */
+    fun destinationUp(): Boolean {
+        val d = _state.value.destination ?: return false
+        if (d.crumbs.size <= 1) return false
+        destinationCrumb(d.crumbs.size - 2)
+        return true
+    }
+
+    private var destinationJob: Job? = null
+
+    private fun loadDestination() {
+        destinationJob?.cancel()
+        destinationJob = viewModelScope.launch {
+            val d = _state.value.destination ?: return@launch
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val showHidden = _state.value.showHidden
+                    val trashKey = rootKeyFor(d.folder.rawValue())
+                    val moving = d.items.filter { it.isDirectory }.map { it.key.trimEnd('/') }.toSet()
+                    gateway.listChildren(d.folder)
+                        .filter { it.isDirectory }
+                        .filter { showHidden || !it.displayName.startsWith(".") }
+                        .filter { !BrowserLogic.isInsideTrash(it.ref.rawValue(), trashKey) }
+                        // A folder can't be put inside itself, so it isn't offered.
+                        .filter { it.ref.rawValue().trimEnd('/') !in moving }
+                        .map { BrowserItem(it.ref, it.displayName, true, 0L, null, null, it.displayName.startsWith("."), d.folder) }
+                        .let { BrowserLogic.sort(it, BrowserSort(), showHidden = true) }
+                }
+            }
+            _state.update { st ->
+                val now = st.destination ?: return@update st
+                if (now.folder.rawValue() != d.folder.rawValue()) return@update st
+                st.copy(
+                    destination = now.copy(
+                        folders = result.getOrDefault(emptyList()),
+                        loading = false,
+                        error = result.exceptionOrNull()?.let { "Couldn't open this folder." },
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Sends the picked items to the folder on show, or to a new folder made inside it. */
+    fun destinationConfirm(newFolder: String? = null) {
+        val d = _state.value.destination ?: return
+        _state.update { it.copy(destination = null, selection = emptySet()) }
+        transfer(Clipboard(d.mode, d.items), d.folder, newFolder, consumesClipboard = false)
+    }
+
+    /** The older way: hold the items, walk to a folder in the main list, then paste. */
+    fun destinationBrowseInstead() {
+        val d = _state.value.destination ?: return
+        _state.update { it.copy(destination = null, clipboard = Clipboard(d.mode, d.items), selection = emptySet()) }
+    }
+
+    fun dismissDestination() {
+        destinationJob?.cancel()
+        _state.update { it.copy(destination = null) }
+    }
+
+    // ---- Folder size -------------------------------------------------------
+
+    private var sizeJob: Job? = null
+
+    /** Adds up everything inside [item] for the Details sheet, reporting as it goes. */
+    fun measureFolder(item: BrowserItem) {
+        sizeJob?.cancel()
+        if (!item.isDirectory) return
+        val key = item.key
+        _state.update { it.copy(folderSize = FolderSize(key, 0, 0, 0, done = false)) }
+        sizeJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                var bytes = 0L
+                var files = 0
+                var folders = 0
+                var capped = false
+                val g = gateway
+                val stack = ArrayDeque<FileRef>()
+                stack.addLast(item.ref)
+                var sincePublish = 0
+                while (stack.isNotEmpty()) {
+                    currentCoroutineContext().ensureActive()
+                    val dir = stack.removeLast()
+                    val direct = (dir as? FileRef.Direct)?.let { File(it.absolutePath).listFiles() }
+                    if (direct != null) {
+                        for (f in direct) {
+                            if (f.isDirectory) {
+                                folders++
+                                stack.addLast(FileRef.Direct(f.absolutePath))
+                            } else {
+                                files++
+                                bytes += f.length()
+                            }
+                        }
+                        sincePublish += direct.size
+                    } else if (dir !is FileRef.Direct) {
+                        val children = runCatching { g.listChildren(dir) }.getOrNull().orEmpty()
+                        for (c in children) {
+                            if (c.isDirectory) {
+                                folders++
+                                stack.addLast(c.ref)
+                            } else {
+                                files++
+                                bytes += runCatching { g.stat(c.ref).sizeBytes }.getOrDefault(0L)
+                            }
+                        }
+                        sincePublish += children.size
+                    }
+                    if (files + folders > MAX_SIZE_ENTRIES) {
+                        capped = true
+                        break
+                    }
+                    if (sincePublish >= 2_000) {
+                        sincePublish = 0
+                        val snapshot = FolderSize(key, bytes, files, folders, done = false)
+                        _state.update { if (it.folderSize?.key == key) it.copy(folderSize = snapshot) else it }
+                    }
+                }
+                val result = FolderSize(key, bytes, files, folders, done = true, capped = capped)
+                _state.update { if (it.folderSize?.key == key) it.copy(folderSize = result) else it }
+            }
+        }
+    }
+
+    fun clearFolderSize() {
+        sizeJob?.cancel()
+        _state.update { it.copy(folderSize = null) }
+    }
+
+    // ---- Zip and unzip -----------------------------------------------------
+
+    /**
+     * Packs [items] into "[name].zip" beside them. The zip is built in the
+     * app's private scratch space, then arrives through the same confirm
+     * sheet, journal and Undo as any copy. The originals are not touched.
+     */
+    fun zip(items: List<BrowserItem>, name: String) {
+        if (items.isEmpty()) return
+        if (!zipAvailable()) return
+        BrowserLogic.validName(name)?.let { problem ->
+            _state.update { it.copy(message = problem) }
+            return
+        }
+        val dest = _state.value.currentFolder ?: items.first().parentRef ?: return
+        if (BrowserLogic.isInsideTrash(dest.rawValue(), rootKeyFor(dest.rawValue()))) {
+            _state.update { it.copy(message = "That's Pocket Steward's Trash; a zip can't be made in there.") }
+            return
+        }
+        propose(consumesClipboard = false, label = "Zipping…") {
+            val destListing = gateway.listChildren(dest)
+            val wanted = name.trim().let { if (it.lowercase().endsWith(".zip")) it else "$it.zip" }
+            val finalName = BrowserLogic.uniqueName(wanted, destListing.map { it.displayName }.toSet())
+            val staging = ZipWork.newStagingDir(container.appContextForUi)
+            try {
+                val sources = items.mapNotNull { (it.ref as? FileRef.Direct)?.let { d -> File(d.absolutePath) } }
+                val built = ZipWork.zip(sources, File(staging, finalName)) { done ->
+                    _state.update { it.copy(working = "Zipping… ${plural(done, "file")}") }
+                }
+                val stagedRef = FileRef.Direct(staging.absolutePath)
+                Proposal(
+                    goal = "Create $finalName in ${dest.displayName()}",
+                    operations = listOf(
+                        PlannedOperation.Copy(
+                            FileRef.Direct(built.file.absolutePath),
+                            dest.child(finalName),
+                            "New zip of ${plural(built.files, "file")} made in the Files tab.",
+                        ),
+                    ),
+                    index = indexOf(listOf(dest to destListing, stagedRef to gateway.listChildren(stagedRef))),
+                    notes = listOf(
+                        "Holds ${plural(built.files, "file")}, ${com.pocketsteward.app.ui.scan.formatBytes(built.file.length())} zipped. The originals stay where they are.",
+                    ) + built.skipped,
+                    staging = staging,
+                )
+            } catch (t: Throwable) {
+                ZipWork.clear(staging)
+                throw t
+            }
+        }
+    }
+
+    /** Unpacks a zip into a new folder beside it, through the usual confirm sheet. */
+    fun unzip(item: BrowserItem) {
+        if (!zipAvailable()) return
+        val source = (item.ref as? FileRef.Direct)?.let { File(it.absolutePath) } ?: return
+        val dest = item.parentRef ?: item.ref.knownParentOrNull() ?: return
+        if (BrowserLogic.isInsideTrash(dest.rawValue(), rootKeyFor(dest.rawValue()))) {
+            _state.update { it.copy(message = "Restore this zip from Trash first, then unpack it.") }
+            return
+        }
+        propose(consumesClipboard = false, label = "Unpacking…") {
+            val destListing = gateway.listChildren(dest)
+            val base = item.name.substringBeforeLast('.').ifBlank { "Unpacked" }
+            val folderName = BrowserLogic.uniqueName(base, destListing.map { it.displayName }.toSet())
+            val staging = ZipWork.newStagingDir(container.appContextForUi)
+            try {
+                val unpacked = ZipWork.unzip(source, File(staging, folderName), MAX_COPY_FILES) { done ->
+                    _state.update { it.copy(working = "Unpacking… ${plural(done, "file")}") }
+                }
+                val walkedDirs = mutableListOf<Pair<FileRef, List<FileEntry>>>()
+                val walked = walk(FileRef.Direct(unpacked.folder.absolutePath), folderName, walkedDirs, budget = intArrayOf(MAX_COPY_FILES + 1))
+                    ?: error("The unpacked files couldn't be read back.")
+                Proposal(
+                    goal = "Unpack ${item.name} into ${dest.displayName()}",
+                    operations = BrowserLogic.unpack(walked, dest, folderName, item.name),
+                    index = indexOf(listOf(dest to destListing) + walkedDirs),
+                    notes = listOf(
+                        "Makes the folder $folderName with ${plural(unpacked.files, "file")}, ${com.pocketsteward.app.ui.scan.formatBytes(unpacked.bytes)}. The zip itself stays.",
+                    ) + unpacked.skipped,
+                    staging = staging,
+                )
+            } catch (t: Throwable) {
+                ZipWork.clear(staging)
+                throw t
+            }
+        }
+    }
+
+    private fun zipAvailable(): Boolean {
+        if (access.mode == StorageAccessMode.DIRECT) return true
+        _state.update { it.copy(message = "Zip and unzip need All files access. In granted-folder mode they aren't available.") }
+        return false
     }
 
     fun rename(item: BrowserItem, newName: String) {
@@ -528,8 +1068,11 @@ class BrowserViewModel(
         }
     }
 
-    fun trashSelected() {
-        val items = allowed(_state.value.selectedItems, moving = true) ?: return
+    fun trashSelected() = trash(_state.value.selectedItems)
+
+    /** Proposes moving [chosen] to Trash; nothing moves until the sheet is confirmed. */
+    fun trash(chosen: List<BrowserItem>) {
+        val items = allowed(chosen, moving = true) ?: return
         if (items.isEmpty()) return
         propose(consumesClipboard = false) {
             val parents = items.mapNotNull { it.parentRef }.distinctBy { it.rawValue() }
@@ -559,13 +1102,15 @@ class BrowserViewModel(
         val operations: List<PlannedOperation>,
         val index: FileIndex,
         val notes: List<String> = emptyList(),
+        val staging: File? = null,
     )
 
-    private fun propose(consumesClipboard: Boolean, build: suspend () -> Proposal) {
+    private fun propose(consumesClipboard: Boolean, label: String = "Checking…", build: suspend () -> Proposal) {
         viewModelScope.launch {
-            _state.update { it.copy(working = "Checking…") }
+            _state.update { it.copy(working = label) }
             try {
                 val p = withContext(Dispatchers.IO) { build() }
+                if (p.operations.isEmpty()) p.staging?.let { dir -> withContext(Dispatchers.IO) { ZipWork.clear(dir) } }
                 val validated = PlanValidator.validate(p.operations, p.index)
                 val reviewedSources = withContext(Dispatchers.IO) {
                     ReviewedSources.capture(validated.accepted, gateway)
@@ -581,6 +1126,7 @@ class BrowserViewModel(
                             index = p.index,
                             consumesClipboard = consumesClipboard,
                             reviewedSources = reviewedSources,
+                            staging = p.staging,
                         ),
                         message = if (p.operations.isEmpty()) p.notes.joinToString(" ").ifBlank { null } else it.message,
                     )
@@ -593,7 +1139,12 @@ class BrowserViewModel(
         }
     }
 
-    fun dismissPending() = _state.update { it.copy(pending = null) }
+    fun dismissPending() {
+        val staging = _state.value.pending?.staging
+        _state.update { it.copy(pending = null) }
+        // A zip or unpack that was turned down leaves nothing behind in scratch space.
+        if (staging != null) viewModelScope.launch(Dispatchers.IO) { ZipWork.clear(staging) }
+    }
 
     /** The approved plan goes to the executor and journal, exactly like a plan from the review screen. */
     fun confirmPending() {
@@ -622,6 +1173,11 @@ class BrowserViewModel(
                     container.database.taskRunDao().observeOverviews().first { runs ->
                         runs.firstOrNull { it.id == taskRunId }?.status?.let { it != TaskRunStatus.RUNNING } == true
                     }.first { it.id == taskRunId }
+                }
+                // Scratch copies are dropped once the plan has run. A paused or
+                // needs-review plan keeps them, because it can still be resumed.
+                if (pending.staging != null && done.status in setOf(TaskRunStatus.COMPLETED, TaskRunStatus.PARTIAL, TaskRunStatus.FAILED)) {
+                    withContext(Dispatchers.IO) { ZipWork.clear(pending.staging) }
                 }
                 _state.update {
                     it.copy(
@@ -676,8 +1232,7 @@ class BrowserViewModel(
      * there and can only do that for files.
      */
     private fun allowed(items: List<BrowserItem>, moving: Boolean): List<BrowserItem>? {
-        val root = libraryKey
-        if (items.any { BrowserLogic.isAppManaged(it, root) }) {
+        if (items.any { BrowserLogic.isAppManaged(it, rootKeyFor(it.key)) }) {
             _state.update {
                 it.copy(message = "PocketSteward/Trash is managed by the app. Restore trashed files from Settings, Trash.")
             }
@@ -787,6 +1342,12 @@ class BrowserViewModel(
 
     companion object {
         const val MAX_COPY_FILES = 5_000
+
+        /** Entries a "search here" may look at before it stops and says so. */
+        const val MAX_SEARCH_VISITS = 60_000
+
+        /** Entries a folder-size count may add up before it stops and says so. */
+        const val MAX_SIZE_ENTRIES = 500_000
     }
 }
 
